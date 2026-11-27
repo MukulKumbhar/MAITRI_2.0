@@ -4,6 +4,7 @@ import { visionPipeline, VisionMetrics } from "../../services/visionPipeline";
 import { telemetrySocketService } from "../../services/telemetrySocket";
 import { audioService } from "../../services/audioSocket";
 import { postLog, updateSettings } from "../../services/api";
+import { getThemePalette, useActiveTheme } from "../../utils/theme";
 import {
   Camera,
   Mic,
@@ -18,7 +19,6 @@ import {
   Shield,
   Save,
   Volume2,
-  RefreshCw,
   Sparkles,
 } from "lucide-react";
 
@@ -27,24 +27,31 @@ interface LiveTabProps {
   onNavigateTab: (tab: any) => void;
 }
 
-const EMOTION_COLORS: Record<string, string> = {
-  happy: "#ffd600",
-  neutral: "#94a3b8",
-  surprise: "#00e5ff",
-  sad: "#2979ff",
-  fear: "#d500f9",
-  angry: "#e74c3c",
-  disgust: "#2ecc71",
-};
+const METRICS_UI_INTERVAL_MS = 125;
 
 export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) => {
+  const theme = useActiveTheme();
+  const palette = getThemePalette(theme);
+  const emotionColors = palette.emotionColors;
+  const paletteRef = useRef(palette);
+  paletteRef.current = palette;
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastMetricsCommitRef = useRef<number>(0);
+  const telemetryFaceRef = useRef<{ emotion?: string; confidence?: number }>({});
+
+  useEffect(() => {
+    telemetryFaceRef.current = {
+      emotion: telemetry?.face?.emotion,
+      confidence: telemetry?.face?.confidence,
+    };
+  }, [telemetry?.face?.emotion, telemetry?.face?.confidence]);
 
   // Stream state
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [micActive, setMicActive] = useState<boolean>(false);
-  const [pipelineMetrics, setPipelineMetrics] = useState<VisionMetrics>(visionPipeline.metrics);
+  const [pipelineMetrics, setPipelineMetrics] = useState<VisionMetrics>(() => ({ ...visionPipeline.metrics }));
   const [logSuccess, setLogSuccess] = useState<boolean>(false);
   const [autoLog, setAutoLog] = useState<boolean>(false);
 
@@ -96,16 +103,34 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
     setCameraActive(false);
   };
 
-  // Video processing loop at 60 FPS
   useEffect(() => {
-    let animId: number;
+    return () => {
+      stopCamera();
+    };
+  }, []);
 
-    const renderLoop = () => {
-      if (videoRef.current && canvasRef.current && cameraActive) {
+  // Video processing loop gated on cameraActive and visibility
+  useEffect(() => {
+    if (!cameraActive) return;
+
+    let animId: number | null = null;
+    let disposed = false;
+
+    const renderLoop = (now: number) => {
+      if (disposed || document.hidden) {
+        animId = null;
+        return;
+      }
+
+      if (videoRef.current && canvasRef.current) {
+        const faceTel = telemetryFaceRef.current;
         const directEmotion = visionPipeline.metrics.emotion_tag?.toLowerCase();
-        const domEmotion = (directEmotion && directEmotion !== "neutral") ? directEmotion : (telemetry?.face?.emotion || directEmotion || "neutral");
-        const domConf = visionPipeline.metrics.confidence || telemetry?.face?.confidence || 0.85;
-        const col = EMOTION_COLORS[domEmotion.toLowerCase()] || "#2ecc71";
+        const domEmotion =
+          directEmotion && directEmotion !== "neutral"
+            ? directEmotion
+            : faceTel.emotion || directEmotion || "neutral";
+        const domConf = visionPipeline.metrics.confidence || faceTel.confidence || 0.85;
+        const col = paletteRef.current.emotionColors[domEmotion.toLowerCase()] || "#16a34a";
 
         const mets = visionPipeline.processVideoFrame(
           videoRef.current,
@@ -114,14 +139,47 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
           domConf,
           col
         );
-        setPipelineMetrics({ ...mets });
+
+        setPipelineMetrics((prev) => {
+          const discreteChanged =
+            prev.face_detected !== mets.face_detected ||
+            prev.emotion_tag !== mets.emotion_tag ||
+            prev.fatigue_label !== mets.fatigue_label;
+          if (!discreteChanged && now - lastMetricsCommitRef.current < METRICS_UI_INTERVAL_MS) {
+            return prev;
+          }
+          lastMetricsCommitRef.current = now;
+          return { ...mets };
+        });
       }
+
       animId = requestAnimationFrame(renderLoop);
     };
 
-    animId = requestAnimationFrame(renderLoop);
-    return () => cancelAnimationFrame(animId);
-  }, [cameraActive, telemetry]);
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (animId !== null) {
+          cancelAnimationFrame(animId);
+          animId = null;
+        }
+      } else if (!disposed && animId === null) {
+        animId = requestAnimationFrame(renderLoop);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    if (!document.hidden) {
+      animId = requestAnimationFrame(renderLoop);
+    }
+
+    return () => {
+      disposed = true;
+      if (animId !== null) {
+        cancelAnimationFrame(animId);
+      }
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [cameraActive]);
 
   // Toggle mic
   const handleToggleMic = async () => {
@@ -265,7 +323,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
       {telemetry?.alarms?.active_alarms && telemetry.alarms.active_alarms.length > 0 && (
         <div className="p-3 rounded-xl bg-red-950/50 border border-red-500/60 flex items-center justify-between shadow-glow-critical">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-red-400 animate-pulse" />
+            <AlertTriangle className="w-4 h-4 text-red-400 animate-pulse motion-reduce:animate-none" />
             <span className="text-xs font-mono font-bold text-red-200">
               IEC ALARM [{telemetry.alarms.active_alarms[0].code}]: {telemetry.alarms.active_alarms[0].message}
             </span>
@@ -366,7 +424,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                 <span className="text-base font-bold text-space-100 uppercase tracking-wide flex items-center gap-2">
                   <span
                     className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: EMOTION_COLORS[liveFaceEmotion.toLowerCase()] || "#2ecc71" }}
+                    style={{ backgroundColor: emotionColors[liveFaceEmotion.toLowerCase()] || "#16a34a" }}
                   />
                   {liveFaceEmotion} ({Math.round(liveFaceConf * 100)}%)
                 </span>
@@ -395,7 +453,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                         className="h-full rounded-full transition-all duration-150"
                         style={{
                           width: `${Math.round(prob * 100)}%`,
-                          backgroundColor: EMOTION_COLORS[emo] || "#2ecc71",
+                          backgroundColor: emotionColors[emo] || "#16a34a",
                         }}
                       />
                     </div>
@@ -438,7 +496,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
               <span
                 className={`font-mono text-xs px-2.5 py-1 rounded font-bold uppercase tracking-wider ${
                   telemetry?.voice?.is_speaking
-                    ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 animate-pulse"
+                    ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 animate-pulse motion-reduce:animate-none"
                     : "bg-space-800 text-space-400 border border-space-700"
                 }`}
               >
@@ -459,7 +517,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                         className="h-full rounded-full transition-all duration-150"
                         style={{
                           width: `${Math.round(prob * 100)}%`,
-                          backgroundColor: EMOTION_COLORS[emo] || "#2ecc71",
+                          backgroundColor: emotionColors[emo] || "#16a34a",
                         }}
                       />
                     </div>
@@ -851,7 +909,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                         className="h-full rounded-full transition-all duration-150"
                         style={{
                           width: `${Math.round(prob * 100)}%`,
-                          backgroundColor: EMOTION_COLORS[emo] || "#2ecc71",
+                          backgroundColor: emotionColors[emo] || "#16a34a",
                         }}
                       />
                     </div>
@@ -899,9 +957,9 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
             <span
               className="text-xs font-mono font-bold px-3 py-1 rounded-full uppercase"
               style={{
-                backgroundColor: `${EMOTION_COLORS[dominantEmotion.toLowerCase()] || "#2ecc71"}25`,
-                color: EMOTION_COLORS[dominantEmotion.toLowerCase()] || "#2ecc71",
-                border: `1px solid ${EMOTION_COLORS[dominantEmotion.toLowerCase()] || "#2ecc71"}50`,
+                backgroundColor: `${emotionColors[dominantEmotion.toLowerCase()] || "#16a34a"}25`,
+                color: emotionColors[dominantEmotion.toLowerCase()] || "#16a34a",
+                border: `1px solid ${emotionColors[dominantEmotion.toLowerCase()] || "#16a34a"}50`,
               }}
             >
               Emotion: {dominantEmotion}

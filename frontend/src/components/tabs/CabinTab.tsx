@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { TelemetryPayload, Law2014Hazard, CabinTelemetry } from "../../types";
+import { getThemePalette, useActiveTheme } from "../../utils/theme";
 import {
   fetchCabinEnvironment,
   updateCabinEnvironment,
@@ -26,6 +27,8 @@ interface CabinTabProps {
 }
 
 export const CabinTab: React.FC<CabinTabProps> = ({ telemetry }) => {
+  const theme = useActiveTheme();
+  const palette = getThemePalette(theme);
   const [cabinCo2, setCabinCo2] = useState<number>(
     telemetry?.cabin?.co2_mmhg ?? 3.0
   );
@@ -230,7 +233,7 @@ export const CabinTab: React.FC<CabinTabProps> = ({ telemetry }) => {
           <div
             className={`p-4 rounded-xl border space-y-1 transition ${
               cabinCo2 >= 4.5
-                ? "bg-red-950/40 border-red-500/60 shadow-glow-critical animate-pulse"
+                ? "bg-red-950/40 border-red-500/60 shadow-glow-critical animate-pulse motion-reduce:animate-none"
                 : cabinCo2 >= 3.5
                 ? "bg-amber-950/30 border-amber-500/50 shadow-glow-mild"
                 : "bg-space-850 border-space-800"
@@ -397,14 +400,14 @@ export const CabinTab: React.FC<CabinTabProps> = ({ telemetry }) => {
           </div>
 
           {/* SVG Exponential Curve Graphic */}
-          <div className="p-2 rounded-lg bg-[#070c14] border border-space-800">
+          <div className="p-2 rounded-lg bg-space-950 border border-space-800">
             <svg
               viewBox={`0 0 ${svgW} ${svgH}`}
               className="w-full h-36 overflow-visible"
             >
               {/* Grid Lines */}
-              <line x1="20" y1="120" x2={svgW - 20} y2="120" stroke="#1e2b42" strokeWidth="1" />
-              <line x1="20" y1="20" x2="20" y2="120" stroke="#1e2b42" strokeWidth="1" />
+              <line x1="20" y1="120" x2={svgW - 20} y2="120" stroke={palette.axisStroke} strokeWidth="1" />
+              <line x1="20" y1="20" x2="20" y2="120" stroke={palette.axisStroke} strokeWidth="1" />
 
               {/* Threshold indicator at 3.0 mmHg and 4.5 mmHg */}
               <line
@@ -412,7 +415,7 @@ export const CabinTab: React.FC<CabinTabProps> = ({ telemetry }) => {
                 y1="20"
                 x2={((3.0 - 1.0) / 7.0) * (svgW - 40) + 20}
                 y2="120"
-                stroke="rgba(46, 204, 113, 0.4)"
+                stroke={palette.nominalLine}
                 strokeDasharray="2 2"
               />
               <line
@@ -420,7 +423,7 @@ export const CabinTab: React.FC<CabinTabProps> = ({ telemetry }) => {
                 y1="20"
                 x2={((4.5 - 1.0) / 7.0) * (svgW - 40) + 20}
                 y2="120"
-                stroke="rgba(231, 76, 60, 0.4)"
+                stroke={palette.hazardLine}
                 strokeDasharray="2 2"
               />
 
@@ -428,7 +431,7 @@ export const CabinTab: React.FC<CabinTabProps> = ({ telemetry }) => {
               <path
                 d={pathD}
                 fill="none"
-                stroke="#f59e0b"
+                stroke={palette.curveStroke}
                 strokeWidth="2.5"
                 strokeLinecap="round"
               />
@@ -438,17 +441,17 @@ export const CabinTab: React.FC<CabinTabProps> = ({ telemetry }) => {
                 cx={currentX}
                 cy={currentY}
                 r="6"
-                fill="#ef4444"
-                stroke="#ffffff"
+                fill={palette.pointFill}
+                stroke={palette.pointStroke}
                 strokeWidth="2"
-                className="animate-pulse"
+                className="animate-pulse motion-reduce:animate-none"
               />
 
               {/* Text Axis Labels */}
-              <text x="20" y="135" fill="#64748b" fontSize="10" fontFamily="monospace">1.0 mmHg</text>
-              <text x="120" y="135" fill="#64748b" fontSize="10" fontFamily="monospace">3.0 (ISS Nom)</text>
-              <text x="220" y="135" fill="#64748b" fontSize="10" fontFamily="monospace">5.0 (Hazard)</text>
-              <text x={svgW - 30} y="135" fill="#64748b" fontSize="10" fontFamily="monospace">8.0</text>
+              <text x="20" y="135" fill={palette.labelFill} fontSize="10" fontFamily="monospace">1.0 mmHg</text>
+              <text x="120" y="135" fill={palette.labelFill} fontSize="10" fontFamily="monospace">3.0 (ISS Nom)</text>
+              <text x="220" y="135" fill={palette.labelFill} fontSize="10" fontFamily="monospace">5.0 (Hazard)</text>
+              <text x={svgW - 30} y="135" fill={palette.labelFill} fontSize="10" fontFamily="monospace">8.0</text>
             </svg>
           </div>
 

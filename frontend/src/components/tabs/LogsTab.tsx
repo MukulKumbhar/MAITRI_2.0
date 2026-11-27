@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { LogRecord, PsychLogRecord } from "../../types";
 import { fetchLogs, fetchLogTrends, fetchPsychLogs } from "../../services/api";
+import { getThemePalette, useActiveTheme } from "../../utils/theme";
 import {
   LineChart,
   BarChart,
@@ -39,17 +40,10 @@ ChartJS.register(
   Filler
 );
 
-const EMOTION_COLORS: Record<string, string> = {
-  happy: "#ffd600",
-  neutral: "#94a3b8",
-  surprise: "#00e5ff",
-  sad: "#2979ff",
-  fear: "#d500f9",
-  angry: "#e74c3c",
-  disgust: "#2ecc71",
-};
-
 export const LogsTab: React.FC = () => {
+  const theme = useActiveTheme();
+  const palette = getThemePalette(theme);
+  const emotionColors = palette.emotionColors;
   const [logs, setLogs] = useState<LogRecord[]>([]);
   const [trends, setTrends] = useState<any[]>([]);
   const [psychLogs, setPsychLogs] = useState<PsychLogRecord[]>([]);
@@ -152,8 +146,8 @@ export const LogsTab: React.FC = () => {
       (emo) => ({
         label: emo.toUpperCase(),
         data: trends.map((r) => Math.round((r[`prob_${emo}`] || 0) * 100)),
-        borderColor: EMOTION_COLORS[emo],
-        backgroundColor: `${EMOTION_COLORS[emo]}20`,
+        borderColor: emotionColors[emo],
+        backgroundColor: `${emotionColors[emo]}20`,
         borderWidth: 1.8,
         pointRadius: 0,
         tension: 0.25,
@@ -168,8 +162,8 @@ export const LogsTab: React.FC = () => {
       {
         label: "Stress Score (%)",
         data: trends.map((r) => r.stress_score || 0),
-        borderColor: "#e74c3c",
-        backgroundColor: "rgba(231, 76, 60, 0.15)",
+        borderColor: emotionColors.angry,
+        backgroundColor: `${emotionColors.angry}26`,
         fill: true,
         borderWidth: 2,
         pointRadius: 1,
@@ -192,7 +186,7 @@ export const LogsTab: React.FC = () => {
       {
         label: "Log Occurrences",
         data: histogramLabels.map((l) => emotionCounts[l] || 0),
-        backgroundColor: histogramLabels.map((l) => EMOTION_COLORS[l] || "#2ecc71"),
+        backgroundColor: histogramLabels.map((l) => emotionColors[l] || "#16a34a"),
         borderRadius: 4,
       },
     ],
@@ -216,7 +210,7 @@ export const LogsTab: React.FC = () => {
           onClick={loadData}
           className="px-3 py-1.5 rounded-lg bg-space-850 hover:bg-space-800 text-space-200 border border-space-700 text-xs font-mono flex items-center gap-1.5"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin motion-reduce:animate-none" : ""}`} />
           <span>Refresh</span>
         </button>
       </div>
@@ -314,18 +308,25 @@ export const LogsTab: React.FC = () => {
                 y: {
                   min: 0,
                   max: 100,
-                  grid: { color: "rgba(30, 43, 66, 0.4)" },
-                  ticks: { color: "#64748b", font: { family: "JetBrains Mono", size: 10 } },
+                  grid: { color: palette.gridColor },
+                  ticks: { color: palette.tickColor, font: { family: "JetBrains Mono", size: 10 } },
                 },
                 x: {
                   grid: { display: false },
-                  ticks: { color: "#64748b", font: { family: "JetBrains Mono", size: 10 }, maxTicksLimit: 10 },
+                  ticks: { color: palette.tickColor, font: { family: "JetBrains Mono", size: 10 }, maxTicksLimit: 10 },
                 },
               },
               plugins: {
                 legend: {
                   position: "top",
-                  labels: { color: "#94a3b8", font: { family: "JetBrains Mono", size: 10 }, boxWidth: 10 },
+                  labels: { color: palette.legendColor, font: { family: "JetBrains Mono", size: 10 }, boxWidth: 10 },
+                },
+                tooltip: {
+                  backgroundColor: palette.tooltipBg,
+                  borderColor: palette.tooltipBorder,
+                  borderWidth: 1,
+                  titleColor: palette.tooltipTitle,
+                  bodyColor: palette.tooltipBody,
                 },
               },
             }}
@@ -347,16 +348,23 @@ export const LogsTab: React.FC = () => {
                   y: {
                     min: 0,
                     max: 100,
-                    grid: { color: "rgba(30, 43, 66, 0.4)" },
-                    ticks: { color: "#64748b", font: { family: "JetBrains Mono", size: 10 } },
+                    grid: { color: palette.gridColor },
+                    ticks: { color: palette.tickColor, font: { family: "JetBrains Mono", size: 10 } },
                   },
                   x: {
                     grid: { display: false },
-                    ticks: { color: "#64748b", font: { family: "JetBrains Mono", size: 10 }, maxTicksLimit: 10 },
+                    ticks: { color: palette.tickColor, font: { family: "JetBrains Mono", size: 10 }, maxTicksLimit: 10 },
                   },
                 },
                 plugins: {
                   legend: { display: false },
+                  tooltip: {
+                    backgroundColor: palette.tooltipBg,
+                    borderColor: palette.tooltipBorder,
+                    borderWidth: 1,
+                    titleColor: palette.tooltipTitle,
+                    bodyColor: palette.tooltipBody,
+                  },
                 },
               }}
             />
@@ -380,15 +388,24 @@ export const LogsTab: React.FC = () => {
               maintainAspectRatio: false,
               scales: {
                 y: {
-                  grid: { color: "rgba(30, 43, 66, 0.4)" },
-                  ticks: { color: "#64748b", font: { family: "JetBrains Mono", size: 10 } },
+                  grid: { color: palette.gridColor },
+                  ticks: { color: palette.tickColor, font: { family: "JetBrains Mono", size: 10 } },
                 },
                 x: {
                   grid: { display: false },
-                  ticks: { color: "#94a3b8", font: { family: "JetBrains Mono", size: 10 } },
+                  ticks: { color: palette.legendColor, font: { family: "JetBrains Mono", size: 10 } },
                 },
               },
-              plugins: { legend: { display: false } },
+              plugins: {
+                legend: { display: false },
+                tooltip: {
+                  backgroundColor: palette.tooltipBg,
+                  borderColor: palette.tooltipBorder,
+                  borderWidth: 1,
+                  titleColor: palette.tooltipTitle,
+                  bodyColor: palette.tooltipBody,
+                },
+              },
             }}
           />
         </div>
@@ -461,8 +478,8 @@ export const LogsTab: React.FC = () => {
                     <span
                       className="px-2 py-0.5 rounded uppercase font-bold text-[10px]"
                       style={{
-                        backgroundColor: `${EMOTION_COLORS[(r.fused_emotion || "neutral").toLowerCase()]}20`,
-                        color: EMOTION_COLORS[(r.fused_emotion || "neutral").toLowerCase()],
+                        backgroundColor: `${emotionColors[(r.fused_emotion || "neutral").toLowerCase()] || emotionColors.neutral}20`,
+                        color: emotionColors[(r.fused_emotion || "neutral").toLowerCase()] || emotionColors.neutral,
                       }}
                     >
                       {r.fused_emotion || r.face_emotion}

@@ -14,6 +14,7 @@ from __future__ import annotations
 import glob
 import logging
 import os
+import sys
 from pathlib import Path
 import sqlite3
 import time
@@ -21,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("maitri.bist")
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent.parent)))
 _MODELS_DIR = _PROJECT_ROOT / "models"
 
 # In-memory cache of the latest BIST execution

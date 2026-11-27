@@ -176,7 +176,7 @@ export const DemoTab: React.FC<DemoTabProps> = ({ onSimulateWatchdogSuccess }) =
                 disabled={isCompiling}
                 className="w-full py-3 px-4 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow-lg"
               >
-                <FileText className="w-4 h-4 text-cyan-300" />
+                <FileText className="w-4 h-4 text-white" />
                 {isCompiling ? "Compiling Telemetry Dossier..." : "📄 Force Compile Medical Dossier"}
               </button>
               <p className="text-[11px] text-space-400 px-1">

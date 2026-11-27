@@ -33,6 +33,8 @@ import collections
 from typing import Dict, Optional, Tuple, Any
 import numpy as np
 
+from modules.live_state import LiveState
+
 from modules.dap_enhancer import (
     apply_infrasonic_filter,
     compute_dap_prosody,
@@ -74,6 +76,7 @@ _WAV2VEC2_SESSION   = None
 _MLP_SESSION        = None
 _MLP_META           = None
 _ONNX_LOCK          = threading.Lock()
+_INFER_META         = threading.local()
 
 _WAV2VEC2_PATH = os.path.join(BASE_DIR, "models", "wav2vec2_ser_q4.onnx")
 _MLP_PATH      = os.path.join(BASE_DIR, "models", "ser_mlp_mfcc.onnx")
@@ -415,6 +418,8 @@ def predict_voice_emotion(
         audio_quality: float [0.0, 1.0]
         is_speaking: bool
     """
+    _INFER_META.fast_attack = False
+
     if signal is None:
         return "neutral", dict(_DEFAULT_PROBS), 0.0, 0.0, False
 
@@ -438,11 +443,13 @@ def predict_voice_emotion(
 
     # 4. Biological laughter and crying reflex bypass
     if evaluate_laughter_reflex(dap):
+        _INFER_META.fast_attack = True
         laugh_probs = {e: 0.01 for e in EMOTIONS}
         laugh_probs["happy"] = 0.94
         return "happy", laugh_probs, 0.94, quality, True
 
     if evaluate_crying_reflex(dap):
+        _INFER_META.fast_attack = True
         cry_probs = {e: 0.01 for e in EMOTIONS}
         cry_probs["sad"] = 0.94
         return "sad", cry_probs, 0.94, quality, True
@@ -467,14 +474,32 @@ def predict_voice_emotion(
                 sig_target = seg
                 dap_target = compute_dap_prosody(sig_target, sr=sampling_rate)
                 if evaluate_laughter_reflex(dap_target):
+                    _INFER_META.fast_attack = True
                     laugh_probs = {e: 0.01 for e in EMOTIONS}
                     laugh_probs["happy"] = 0.94
                     return "happy", laugh_probs, 0.94, quality, True
                 if evaluate_crying_reflex(dap_target):
+                    _INFER_META.fast_attack = True
                     cry_probs = {e: 0.01 for e in EMOTIONS}
                     cry_probs["sad"] = 0.94
                     return "sad", cry_probs, 0.94, quality, True
                 dap = dap_target
+
+    if dap is not None:
+        _is_shout = (
+            dap.r_env < 0.35
+            and (
+                (getattr(dap, "rms", 0.0) > 0.08 and dap.spectral_centroid > 2000.0)
+                or (dap.pitch_spread > 30.0 and dap.spectral_centroid >= 2500.0)
+                or (
+                    dap.pitch_spread > 30.0
+                    and dap.spectral_centroid > 2000.0
+                    and dap.modulation_depth < 0.45
+                )
+            )
+        )
+        if _is_shout:
+            _INFER_META.fast_attack = True
 
     # 6. Wav2Vec2 ONNX inference
     wav2vec2_probs = None
@@ -488,12 +513,8 @@ def predict_voice_emotion(
 
             raw_logits = sess.run(None, {sess.get_inputs()[0].name: tensor_in})[0][0]
 
-            # Aggressive baseline centering (0.80) + prosodic logit prior
-            cal_logits = calibrate_logits(raw_logits, dap=dap, centering_factor=0.80)
-
-            # Residual sad penalty: Wav2Vec2 structurally over-predicts sad even after centering
-            # This is applied ONLY in runtime inference (not in unit tests of calibrate_logits)
-            cal_logits[5] -= 1.5  # sad class index = 5
+            # Soft baseline centering (0.60) + prosodic logit prior
+            cal_logits = calibrate_logits(raw_logits, dap=dap, centering_factor=0.60)
 
             # Temperature-scaled softmax (T=1.15 for softer confidence distribution)
             T = 1.15
@@ -532,6 +553,70 @@ def predict_voice_emotion(
 # VoiceDetector — background capture + inference service
 # ─────────────────────────────────────────────────────────────────────────────
 
+class _NumpyRingBuffer:
+    """Fixed-capacity O(1) float32 ring buffer with fast tail/full slicing."""
+
+    def __init__(self, maxlen: int):
+        self.maxlen = max(1, int(maxlen))
+        self._buf = np.zeros(self.maxlen, dtype=np.float32)
+        self._write_idx = 0
+        self._len = 0
+
+    def __len__(self) -> int:
+        return self._len
+
+    def extend(self, data: np.ndarray) -> None:
+        arr = np.asarray(data, dtype=np.float32).ravel()
+        n = len(arr)
+        if n == 0:
+            return
+        if n >= self.maxlen:
+            self._buf[:] = arr[-self.maxlen:]
+            self._write_idx = 0
+            self._len = self.maxlen
+            return
+        end = self._write_idx + n
+        if end <= self.maxlen:
+            self._buf[self._write_idx:end] = arr
+        else:
+            first = self.maxlen - self._write_idx
+            self._buf[self._write_idx:] = arr[:first]
+            self._buf[:n - first] = arr[first:]
+        self._write_idx = end % self.maxlen
+        self._len = min(self.maxlen, self._len + n)
+
+    def clear(self) -> None:
+        self._write_idx = 0
+        self._len = 0
+
+    def to_array(self) -> np.ndarray:
+        if self._len == 0:
+            return np.empty(0, dtype=np.float32)
+        if self._len < self.maxlen:
+            return self._buf[:self._len].copy()
+        if self._write_idx == 0:
+            return self._buf.copy()
+        return np.concatenate((self._buf[self._write_idx:], self._buf[:self._write_idx]))
+
+    def tail(self, k: int) -> np.ndarray:
+        k = min(max(0, int(k)), self._len)
+        if k == 0:
+            return np.empty(0, dtype=np.float32)
+        if self._len < self.maxlen:
+            start = self._len - k
+            return self._buf[start:self._len].copy()
+        start = (self._write_idx - k) % self.maxlen
+        if start + k <= self.maxlen:
+            return self._buf[start:start + k].copy()
+        return np.concatenate((self._buf[start:], self._buf[:(start + k) - self.maxlen]))
+
+    def __iter__(self):
+        return iter(self.to_array())
+
+    def __getitem__(self, item):
+        return self.to_array()[item]
+
+
 class VoiceDetector:
     """
     Background audio capture and dual-model emotion detection service.
@@ -545,21 +630,23 @@ class VoiceDetector:
 
     def __init__(
         self,
-        live_state=None,
+        live_state: Optional[LiveState] = None,
         chunk_duration_sec: float = 3.0,
         silence_threshold: float = 0.015,
         gain: float = 1.6,
         hangover_sec: float = 1.0,
+        browser_only: bool = False,
     ):
         self.live_state         = live_state
         self.target_rate        = 16000
         self.chunk_duration_sec = chunk_duration_sec
         self.buffer_len         = int(self.target_rate * chunk_duration_sec)
-        self.audio_buffer       = collections.deque(maxlen=self.buffer_len)
+        self.audio_buffer       = _NumpyRingBuffer(maxlen=self.buffer_len)
 
         self.silence_threshold  = silence_threshold
         self.gain               = gain
         self.hangover_sec       = hangover_sec
+        self.browser_only       = bool(browser_only)
         self._last_speech_time  = 0.0
 
         self._lock              = threading.Lock()
@@ -582,24 +669,45 @@ class VoiceDetector:
             "timestamp":        time.time(),
         }
 
+    def sync_audio_params(
+        self,
+        gain: Optional[float] = None,
+        silence_threshold: Optional[float] = None,
+    ) -> None:
+        """Thread-safely synchronize gain and silence_threshold from external state."""
+        with self._lock:
+            if gain is not None:
+                self.gain = float(max(0.1, min(5.0, float(gain))))
+            if silence_threshold is not None:
+                self.silence_threshold = float(max(0.001, min(0.25, float(silence_threshold))))
+
     def push_audio_chunk(self, chunk: np.ndarray):
-        """Allow external audio frames (e.g. from WebRTC browser stream) into ring-buffer."""
-        arr = chunk.astype(np.float32).ravel()
+        """Allow external audio frames (e.g. from WebRTC/WebSocket stream) into ring-buffer."""
+        arr = np.asarray(chunk, dtype=np.float32).ravel()
+        if len(arr) > 0 and not np.isfinite(arr).all():
+            arr = np.nan_to_num(arr)
+
         with self._lock:
             self.audio_buffer.extend(arr)
-            if len(arr) > 0:
-                _, _, is_chunk_spk = calculate_audio_quality(
-                    arr, silence_threshold=self.silence_threshold, gain=self.gain
-                )
-                if is_chunk_spk:
-                    self._last_speech_time = time.time()
+            s_thresh = self.silence_threshold
+            s_gain = self.gain
+
+        # Lightweight time-domain DC-removed RMS check outside lock (<0.05 ms)
+        if len(arr) > 0:
+            centered = arr - float(np.mean(arr))
+            chunk_rms = float(np.sqrt(np.dot(centered, centered) / len(arr))) * s_gain
+            if chunk_rms >= s_thresh:
+                now_t = time.time()
+                with self._lock:
+                    self._last_speech_time = now_t
                     self._speech_ended_pending = True
 
-        if self.live_state is not None:
-            v_lock = getattr(self.live_state, "voice_lock", self.live_state.lock)
-            with v_lock:
-                self.live_state.voice_available = True
-                self.voice_available = True
+        if not self.voice_available or (self.live_state is not None and not self.live_state.voice_available):
+            self.voice_available = True
+            if self.live_state is not None:
+                v_lock = getattr(self.live_state, "voice_lock", self.live_state.lock)
+                with v_lock:
+                    self.live_state.voice_available = True
 
         # Phase 2 ASR tap: route external chunk to Whisper buffer if active
         if _asr_tap_buf is not None and _asr_tap_buf.enabled:
@@ -641,22 +749,24 @@ class VoiceDetector:
 
         while self._running:
             start_t = time.time()
+            chunk_samples = int(self.target_rate * 0.2)
             with self._lock:
                 buf_len = len(self.audio_buffer)
+                s_thresh = self.silence_threshold
+                s_gain = self.gain
+                hangover = self.hangover_sec
                 if buf_len >= (self.target_rate // 2):
-                    signal_copy = np.array(self.audio_buffer, dtype=np.float32)
+                    latest_chunk = self.audio_buffer.tail(min(buf_len, chunk_samples))
                 else:
-                    signal_copy = None
+                    latest_chunk = None
 
-            if signal_copy is not None:
-                chunk_samples = min(len(signal_copy), int(self.target_rate * 0.2))
-                latest_chunk  = signal_copy[-chunk_samples:]
+            if latest_chunk is not None:
                 raw_rms, _, _ = calculate_audio_quality(
-                    latest_chunk, silence_threshold=self.silence_threshold, gain=self.gain
+                    latest_chunk, silence_threshold=s_thresh, gain=s_gain
                 )
 
                 now = time.time()
-                is_instant_spk = (raw_rms >= self.silence_threshold)
+                is_instant_spk = (raw_rms >= s_thresh)
 
                 # Ballistic envelope follower
                 if raw_rms > self._smooth_rms:
@@ -665,41 +775,50 @@ class VoiceDetector:
                     self._smooth_rms = self._smooth_rms * 0.82 + raw_rms * 0.18
                 rms = float(self._smooth_rms)
 
-                # VAD hangover hysteresis
-                if is_instant_spk:
-                    self._last_speech_time = now
-                    is_spk = True
-                    self._speech_ended_pending = True
-                else:
-                    is_spk = (now - self._last_speech_time) < self.hangover_sec
+                # VAD hangover hysteresis & async inference trigger
+                signal_copy = None
+                with self._lock:
+                    if is_instant_spk:
+                        self._last_speech_time = now
+                        is_spk = True
+                        self._speech_ended_pending = True
+                    else:
+                        is_spk = (now - self._last_speech_time) < hangover
 
-                # Async inference trigger
-                should_infer = False
-                if not self._infer_in_flight:
-                    if is_instant_spk and (now - last_nn_time >= nn_interval):
-                        should_infer = True
-                    elif (self._speech_ended_pending and not is_instant_spk
-                          and (now - self._last_speech_time >= 0.12)):
-                        should_infer = True
-                        self._speech_ended_pending = False
+                    should_infer = False
+                    if not self._infer_in_flight:
+                        if is_instant_spk and (now - last_nn_time >= nn_interval):
+                            should_infer = True
+                        elif (self._speech_ended_pending and not is_instant_spk
+                              and (now - self._last_speech_time >= 0.12)):
+                            should_infer = True
+                            self._speech_ended_pending = False
 
-                if should_infer:
-                    last_nn_time = now
-                    self._infer_in_flight = True
+                    if should_infer:
+                        last_nn_time = now
+                        self._infer_in_flight = True
+                        signal_copy = self.audio_buffer.to_array()
 
-                    def _async_infer(sig, s_rate, s_thresh, s_gain):
+                if signal_copy is not None:
+                    def _async_infer(sig, s_rate, thresh, gain_val):
                         try:
+                            _INFER_META.fast_attack = False
                             dom, probs, conf, qual, spk_ok = predict_voice_emotion(
                                 sig, s_rate,
-                                silence_threshold=s_thresh,
-                                gain=s_gain,
+                                silence_threshold=thresh,
+                                gain=gain_val,
+                            )
+                            fast_attack = (
+                                getattr(_INFER_META, "fast_attack", False)
+                                or (dom in ("happy", "sad") and conf >= 0.85)
+                                or (dom in ("angry", "surprise") and conf >= 0.55)
                             )
                             with self._lock:
                                 self._infer_in_flight = False
                                 if self._running and spk_ok:
-                                    # Exponential Moving Average (EMA) smoothing to eliminate frame jitter
+                                    # Exponential Moving Average (EMA) smoothing; fast attack on reflexes/shouting
                                     prev_probs = self.latest_result.get("emotion_probs", _DEFAULT_PROBS)
-                                    alpha = 0.55
+                                    alpha = 0.85 if fast_attack else 0.55
                                     smoothed_probs = {}
                                     for emo in EMOTIONS:
                                         smoothed_probs[emo] = alpha * probs.get(emo, 0.0) + (1.0 - alpha) * prev_probs.get(emo, 0.0)
@@ -732,6 +851,7 @@ class VoiceDetector:
                                     ls.voice_probs      = dict(smoothed_probs)
                                     ls.voice_confidence = new_conf
                                     ls.voice_quality    = qual
+                                    ls.voice_available  = True
                         except Exception as exc:
                             with self._lock:
                                 self._infer_in_flight = False
@@ -739,8 +859,7 @@ class VoiceDetector:
 
                     threading.Thread(
                         target=_async_infer,
-                        args=(signal_copy, self.target_rate,
-                              self.silence_threshold, self.gain),
+                        args=(signal_copy, self.target_rate, s_thresh, s_gain),
                         daemon=True,
                     ).start()
 
@@ -749,7 +868,7 @@ class VoiceDetector:
                     self.latest_result["rms"]         = rms
                     self.latest_result["is_speaking"] = is_spk
 
-                if self.live_state is not None:
+                if self.live_state is not None and not self.browser_only:
                     ls = self.live_state
                     v_lock = getattr(ls, "voice_lock", ls.lock)
                     with v_lock:
@@ -763,6 +882,8 @@ class VoiceDetector:
 
     def restart_stream(self) -> bool:
         """Safely restart / reconnect the background microphone stream."""
+        if self.browser_only:
+            return False
         with self._lock:
             if self._sd_stream is not None:
                 try:
@@ -836,18 +957,19 @@ class VoiceDetector:
 
         self._running = True
 
-        # Auto-calibrate ALSA mixer (prevents +60dB rail-clipping on Realtek ALC257)
-        try:
-            import subprocess
-            subprocess.run(["amixer", "-c", "0", "set", "Internal Mic Boost", "1"],
-                           capture_output=True, timeout=1)
-            subprocess.run(["amixer", "-c", "0", "set", "Capture", "45"],
-                           capture_output=True, timeout=1)
-        except Exception:
-            pass
+        if not self.browser_only:
+            # Auto-calibrate ALSA mixer (prevents +60dB rail-clipping on Realtek ALC257)
+            try:
+                import subprocess
+                subprocess.run(["amixer", "-c", "0", "set", "Internal Mic Boost", "1"],
+                               capture_output=True, timeout=1)
+                subprocess.run(["amixer", "-c", "0", "set", "Capture", "45"],
+                               capture_output=True, timeout=1)
+            except Exception:
+                pass
 
-        # Resilient device discovery (PipeWire / ALSA / JACK)
-        self.restart_stream()
+            # Resilient device discovery (PipeWire / ALSA / JACK)
+            self.restart_stream()
 
         self._worker_thread = threading.Thread(
             target=self._worker_loop, daemon=True, name="maitri-voice-worker"
@@ -873,14 +995,29 @@ class VoiceDetector:
 _active_voice_detector: Optional[VoiceDetector] = None
 _active_detector_lock = threading.Lock()
 
-def get_or_create_voice_detector(live_state=None) -> VoiceDetector:
-    """Singleton helper ensuring only one audio capture stream runs across Streamlit reruns."""
+def get_or_create_voice_detector(
+    live_state: Optional[LiveState] = None,
+    browser_only: bool = False,
+) -> VoiceDetector:
+    """Singleton helper ensuring only one audio capture stream runs across sessions."""
     global _active_voice_detector
     with _active_detector_lock:
         if _active_voice_detector is None or not _active_voice_detector._running:
-            _active_voice_detector = VoiceDetector(live_state)
+            _active_voice_detector = VoiceDetector(live_state, browser_only=browser_only)
             _active_voice_detector.start()
         else:
             if live_state is not None:
+                if _active_voice_detector.live_state is not live_state:
+                    _active_voice_detector.voice_available = False
                 _active_voice_detector.live_state = live_state
+            if browser_only and not _active_voice_detector.browser_only:
+                _active_voice_detector.browser_only = True
+                with _active_voice_detector._lock:
+                    if _active_voice_detector._sd_stream is not None:
+                        try:
+                            _active_voice_detector._sd_stream.stop()
+                            _active_voice_detector._sd_stream.close()
+                        except Exception:
+                            pass
+                        _active_voice_detector._sd_stream = None
         return _active_voice_detector

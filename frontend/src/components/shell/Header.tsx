@@ -1,5 +1,5 @@
 import React from "react";
-import { TabId, AlarmSummary } from "../../types";
+import { TabId, AlarmSummary, ThemeMode } from "../../types";
 import {
   LayoutDashboard,
   HeartPulse,
@@ -23,8 +23,8 @@ import {
 interface HeaderProps {
   activeTab: TabId;
   setActiveTab: (tab: TabId) => void;
-  isCircadianNight: boolean;
-  onToggleCircadianNight: () => void;
+  theme: ThemeMode;
+  onSetTheme: (theme: ThemeMode) => void;
   onOpenBist: () => void;
   alarms?: AlarmSummary;
   onPauseAlarmAudio?: () => void;
@@ -40,8 +40,8 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   setActiveTab,
-  isCircadianNight,
-  onToggleCircadianNight,
+  theme,
+  onSetTheme,
   onOpenBist,
   alarms,
   onPauseAlarmAudio,
@@ -84,17 +84,33 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Quick Actions (Mobile/Tablet view) */}
           <div className="flex xl:hidden items-center gap-1.5">
+          {/* 3-Way Theme Toggle: Dark / Light / Circadian (mobile) */}
+          <div className="flex items-center rounded border border-space-700 overflow-hidden text-xs font-mono">
             <button
-              onClick={onToggleCircadianNight}
-              className={`p-1.5 rounded border text-xs font-mono transition-all ${
-                isCircadianNight
-                  ? "bg-amber-500/20 text-amber-300 border-amber-500/50"
-                  : "bg-space-850 text-space-300 border-space-700"
-              }`}
-              title="Circadian Night Shift Toggle"
+              onClick={() => onSetTheme("dark")}
+              aria-pressed={theme === "dark"}
+              className={`p-1.5 transition-all ${theme === "dark" ? "bg-cyan-600/30 text-cyan-300" : "bg-space-850 text-space-400"}`}
+              title="Dark Space Mode"
             >
-              {isCircadianNight ? <Moon className="w-4 h-4 text-amber-400" /> : <Sun className="w-4 h-4" />}
+              <Moon className="w-4 h-4" />
             </button>
+            <button
+              onClick={() => onSetTheme("light")}
+              aria-pressed={theme === "light"}
+              className={`p-1.5 border-x border-space-700 transition-all ${theme === "light" ? "bg-sky-500/20 text-sky-700" : "bg-space-850 text-space-400"}`}
+              title="Scientific White Mode"
+            >
+              <Sun className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => onSetTheme("circadian")}
+              aria-pressed={theme === "circadian"}
+              className={`p-1.5 transition-all ${theme === "circadian" ? "bg-amber-500/20 text-amber-300" : "bg-space-850 text-space-400"}`}
+              title="Circadian 620nm Night Mode"
+            >
+              🌙
+            </button>
+          </div>
             <button
               onClick={onOpenBist}
               className="p-1.5 rounded border border-space-700 bg-space-850 text-emerald-400 hover:border-space-600"
@@ -258,7 +274,7 @@ export const Header: React.FC<HeaderProps> = ({
             <div
               className={`px-2 py-1 rounded text-[11px] font-mono flex items-center gap-1.5 transition-all ${
                 highCount > 0
-                  ? "bg-red-500/20 text-red-300 border border-red-500/50 animate-pulse"
+                  ? "bg-red-500/20 text-red-300 border border-red-500/50 animate-pulse motion-reduce:animate-none"
                   : medCount > 0
                   ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
                   : "text-emerald-400"
@@ -277,7 +293,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </>
               ) : (
                 <>
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse motion-reduce:animate-none" />
                   <span className="text-[10px]">IEC OK</span>
                 </>
               )}
@@ -308,28 +324,36 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          {/* Circadian Red / Night Shift Toggle */}
-          <button
-            onClick={onToggleCircadianNight}
-            className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono flex items-center gap-1.5 transition-all hidden xl:flex ${
-              isCircadianNight
-                ? "bg-amber-500/20 text-amber-300 border-amber-500/60 shadow-glow-mild"
-                : "bg-space-850 text-space-300 border-space-700 hover:text-space-100 hover:border-space-600"
-            }`}
-            title="Toggle Circadian 620nm Low-Melatonin Suppression Night Mode"
-          >
-            {isCircadianNight ? (
-              <>
-                <Moon className="w-3.5 h-3.5 text-amber-400" />
-                <span>🌙 NIGHT (620nm)</span>
-              </>
-            ) : (
-              <>
-                <Sun className="w-3.5 h-3.5 text-cyan-400" />
-                <span>☀️ DAY (480nm)</span>
-              </>
-            )}
-          </button>
+          {/* 3-Way Theme Toggle: Dark / Light / Circadian (desktop) */}
+          <div className="hidden xl:flex items-center rounded-lg border border-space-700 overflow-hidden text-xs font-mono">
+            <button
+              onClick={() => onSetTheme("dark")}
+              aria-pressed={theme === "dark"}
+              className={`px-2.5 py-1.5 flex items-center gap-1 transition-all ${theme === "dark" ? "bg-cyan-600/20 text-cyan-300" : "bg-space-850 text-space-400 hover:text-space-200"}`}
+              title="Deep-Space Dark Mode"
+            >
+              <Moon className="w-3.5 h-3.5" />
+              <span>DARK</span>
+            </button>
+            <button
+              onClick={() => onSetTheme("light")}
+              aria-pressed={theme === "light"}
+              className={`px-2.5 py-1.5 border-x border-space-700 flex items-center gap-1 transition-all ${theme === "light" ? "bg-sky-500/15 text-sky-700 font-semibold" : "bg-space-850 text-space-400 hover:text-space-200"}`}
+              title="Scientific White Day Mode"
+            >
+              <Sun className="w-3.5 h-3.5" />
+              <span>LIGHT</span>
+            </button>
+            <button
+              onClick={() => onSetTheme("circadian")}
+              aria-pressed={theme === "circadian"}
+              className={`px-2.5 py-1.5 flex items-center gap-1 transition-all ${theme === "circadian" ? "bg-amber-500/20 text-amber-300" : "bg-space-850 text-space-400 hover:text-space-200"}`}
+              title="Circadian 620nm Low-Melatonin Night Mode"
+            >
+              <span>🌙</span>
+              <span>620nm</span>
+            </button>
+          </div>
 
           {/* BIST / Audit Ledger Pill */}
           <button
@@ -350,7 +374,7 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={onToggleMic}
               className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono flex items-center gap-1.5 transition-all ${
                 isMicCapturing
-                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500 shadow-glow-nominal animate-pulse"
+                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500 shadow-glow-nominal animate-pulse motion-reduce:animate-none"
                   : "bg-space-850 text-space-400 border-space-700 hover:text-space-200 hover:border-space-600"
               }`}
               title={
@@ -375,7 +399,7 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onOpenVoiceDebug}
             className={`px-2.5 py-1.5 rounded-lg border text-xs font-mono flex items-center gap-1.5 transition-all ${
               isVoiceSpeaking
-                ? "bg-emerald-500/20 text-emerald-300 border-emerald-500 animate-pulse shadow-glow-nominal"
+                ? "bg-emerald-500/20 text-emerald-300 border-emerald-500 animate-pulse motion-reduce:animate-none shadow-glow-nominal"
                 : isVoskReady
                 ? "bg-space-850 text-space-200 border-space-700 hover:border-space-600"
                 : "bg-space-850 text-amber-400/80 border-space-700"

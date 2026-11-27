@@ -23,6 +23,8 @@ export class VisionPipeline {
   private lastCropTime: number = 0;
   private blinkTimes: number[] = [];
   private eyeClosed: boolean = false;
+  private cropCanvas: HTMLCanvasElement | null = null;
+  private cropCtx: CanvasRenderingContext2D | null = null;
 
   public metrics: VisionMetrics = {
     ear: 0.28,
@@ -269,19 +271,21 @@ export class VisionPipeline {
 
       if (cropW < 20 || cropH < 20) return;
 
-      const offCanvas = document.createElement("canvas");
-      offCanvas.width = 224;
-      offCanvas.height = 224;
-      const offCtx = offCanvas.getContext("2d");
-      if (!offCtx) return;
+      if (!this.cropCanvas) {
+        this.cropCanvas = document.createElement("canvas");
+        this.cropCanvas.width = 224;
+        this.cropCanvas.height = 224;
+        this.cropCtx = this.cropCanvas.getContext("2d");
+      }
+      if (!this.cropCtx) return;
 
-      offCtx.drawImage(
+      this.cropCtx.drawImage(
         video,
         cropX, cropY, cropW, cropH,
         0, 0, 224, 224
       );
 
-      offCanvas.toBlob((blob) => {
+      this.cropCanvas.toBlob((blob) => {
         if (blob && this.cropSocket && this.cropSocket.readyState === WebSocket.OPEN) {
           blob.arrayBuffer().then((buf) => {
             this.cropSocket?.send(buf);

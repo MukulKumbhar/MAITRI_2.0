@@ -49,6 +49,7 @@ class DAPProsody(dict):
         modulation_depth: float = 0.0,
         r_env: float = 0.0,
         pitch_slope: float = 0.0,
+        rms: float = 0.0,
     ):
         super().__init__(
             spectral_centroid=spectral_centroid,
@@ -57,6 +58,7 @@ class DAPProsody(dict):
             modulation_depth=modulation_depth,
             r_env=r_env,
             pitch_slope=pitch_slope,
+            rms=float(rms),
         )
         self.spectral_centroid = float(spectral_centroid)
         self.f0_mean = float(f0_mean)
@@ -64,6 +66,7 @@ class DAPProsody(dict):
         self.modulation_depth = float(modulation_depth)
         self.r_env = float(r_env)
         self.pitch_slope = float(pitch_slope)
+        self.rms = float(rms)
 
 
 def apply_infrasonic_filter(
@@ -143,6 +146,8 @@ def compute_dap_prosody(
     if n < 320:
         return DAPProsody()
 
+    rms = float(np.sqrt(np.dot(sig, sig) / n))
+
     # ─────────────────────────────────────────────────────────────────────────
     # 1. Spectral Centroid
     # ─────────────────────────────────────────────────────────────────────────
@@ -175,7 +180,7 @@ def compute_dap_prosody(
         env_centered = env - np.mean(env)
         env_var = float(np.sum(env_centered * env_centered))
 
-        if env_var > 1e-9:
+        if env_var > 1e-9 and mod_depth >= 0.05:
             full_corr = np.correlate(env_centered, env_centered, mode="full")
             corr = full_corr[len(env_centered) - 1 :] / env_var
             fs_env = sr / hop
@@ -246,6 +251,7 @@ def compute_dap_prosody(
         modulation_depth=mod_depth,
         r_env=r_env,
         pitch_slope=pitch_slope,
+        rms=rms,
     )
 
 
@@ -296,12 +302,17 @@ def evaluate_laughter_reflex(dap: Union[DAPProsody, Dict[str, Any], Any]) -> boo
     if pitch_slope < -0.15:
         return False
 
-    # 1. Primary DAP trigger: bright / breathy staccato bursts
-    if r_env >= 0.50 and mod_depth >= 0.70 and centroid >= 1400.0:
+    # 1. Primary DAP trigger: bright / breathy staccato bursts (loosened for real laughter)
+    if r_env >= 0.42 and mod_depth >= 0.55 and centroid >= 1200.0:
         return True
 
     # 2. Voiced vocal laughter trigger: natural vowel bursts ("ha-ha", "ho-ho", "he-he")
-    if r_env >= 0.60 and mod_depth >= 0.75 and centroid >= 300.0:
+    # Loosened from 0.60/0.75 to 0.48/0.60 — catches mid-intensity conversational laughter
+    if r_env >= 0.48 and mod_depth >= 0.60 and centroid >= 300.0:
+        return True
+
+    # 3. High-energy laughter (loud laughing, hearty belly laugh): bright but lower periodicity
+    if r_env >= 0.35 and mod_depth >= 0.50 and centroid >= 1800.0:
         return True
 
     return False
@@ -406,34 +417,79 @@ def compute_prosodic_logit_prior(dap: Union[DAPProsody, Dict[str, Any], Any]) ->
     elif mod_depth is None:
         mod_depth = 0.0
 
-    # Laughter/chuckle cadence: rhythmic modulation
-    if r_env >= 0.35 and mod_depth >= 0.40 and centroid >= 350.0:
-        prior[4] += 3.0   # happy
-        prior[5] -= 2.0   # sad
+    pitch_slope = getattr(dap, "pitch_slope", None)
+    if pitch_slope is None and isinstance(dap, dict):
+        pitch_slope = dap.get("pitch_slope", 0.0)
+    elif pitch_slope is None:
+        pitch_slope = 0.0
 
-    # Cheerful voice: broad pitch variations and/or bright acoustic centroid
-    if pitch_spread > 35.0 and centroid > 1800.0:
-        boost = 3.5 + min(2.0, (pitch_spread - 35.0) / 15.0)
-        prior[4] += boost   # happy
-        prior[5] -= 2.0     # sad
-    elif pitch_spread > 25.0 or (pitch_spread > 20.0 and centroid > 350.0):
-        boost = 2.0 + min(2.0, (pitch_spread - 20.0) / 10.0)
-        prior[4] += boost   # happy
-        prior[5] -= 1.5     # sad
-    elif pitch_spread > 30.0 or (pitch_spread > 25.0 and centroid > 1500.0):
-        prior[4] += 2.0     # happy
-        prior[5] -= 1.0     # sad
+    rms = getattr(dap, "rms", None)
+    if rms is None and isinstance(dap, dict):
+        rms = dap.get("rms", 0.0)
+    elif rms is None:
+        rms = 0.0
 
-    # Somber voice: voiced low-frequency monotone, non-rhythmic (no bursts)
-    if (
-        60.0 <= f0_mean <= 170.0
+    # ── High-arousal shouting / angry detection ───────────────────────────────
+    # Catches both broadband high-energy shouting (rms > 0.08, centroid > 2000 Hz,
+    # even when harmonics > 400 Hz leave f0_mean=0 / pitch_spread=0) and
+    # high-spread shouting proxies without misclassifying cheerful speech
+    # (centroid=2200, pitch_spread=42, mod_depth=0.50, r_env=0.10, rms=0.0).
+    is_shouting = (
+        r_env < 0.35
+        and (
+            (rms > 0.08 and centroid > 2000.0)
+            or (pitch_spread > 30.0 and centroid >= 2500.0)
+            or (pitch_spread > 30.0 and centroid > 2000.0 and mod_depth < 0.45)
+        )
+    )
+    if is_shouting:
+        shout_boost = 3.5 + min(1.0, max(0.0, (centroid - 2000.0) / 1500.0))
+        prior[0] += shout_boost   # angry (+3.5 to +4.5)
+        prior[6] += 2.0           # surprise (startle component)
+        prior[1] -= 2.5           # neutral
+        prior[5] -= 2.0           # sad
+        prior[4] -= 1.0           # suppress happy
+    elif pitch_spread > 20.0 and centroid >= 2500.0 and r_env < 0.35:
+        is_shouting = True
+        prior[0] += 1.5           # angry
+        prior[1] -= 1.5           # neutral
+        prior[5] -= 1.0           # sad
+
+    # ── Positive affect (laughter cadence + cheerful intonation) ─────────────
+    # Mutually exclusive with shouting and guarded against falling pitch contours
+    if not is_shouting and pitch_slope >= -0.15:
+        # Laughter/chuckle cadence: rhythmic modulation
+        if r_env >= 0.35 and mod_depth >= 0.40 and centroid >= 350.0:
+            prior[4] += 3.0   # happy
+            prior[5] -= 2.0   # sad
+
+        # Cheerful voice: broad pitch variations and/or bright acoustic centroid
+        if pitch_spread > 35.0 and centroid > 1800.0:
+            boost = 3.5 + min(2.0, (pitch_spread - 35.0) / 15.0)
+            prior[4] += boost   # happy
+            prior[5] -= 2.0     # sad
+        elif pitch_spread > 25.0 or (pitch_spread > 20.0 and centroid > 350.0):
+            boost = 2.0 + min(2.0, (pitch_spread - 20.0) / 10.0)
+            prior[4] += boost   # happy
+            prior[5] -= 1.5     # sad
+
+    # ── Falling pitch contour & somber monotone (sad / resignation) ──────────
+    if not is_shouting and pitch_slope < -0.15 and r_env < 0.40:
+        steep_extra = min(1.5, max(0.0, (-pitch_slope - 5.0) / 10.0))
+        prior[5] += 3.0 + steep_extra   # sad
+        prior[4] -= 2.0 + steep_extra   # happy
+    elif (
+        60.0 <= f0_mean <= 200.0
         and pitch_spread < 15.0
         and centroid < 1200.0
         and r_env < 0.25
         and mod_depth < 0.40
     ):
-        prior[5] += 2.0     # sad
-        prior[4] -= 1.5     # happy
+        prior[5] += 3.5     # sad
+        prior[1] += 3.0     # neutral
+        prior[0] -= 1.5     # suppress angry on low monotone
+        prior[2] -= 2.0     # suppress disgust on low monotone
+        prior[4] -= 2.0     # happy
 
     return prior
 

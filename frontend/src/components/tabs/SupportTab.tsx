@@ -226,7 +226,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({ telemetry }) => {
                 : "bg-space-850 text-space-400 border border-space-700"
             }`}
           >
-            <span className={`w-2 h-2 rounded-full ${isEngineLoaded ? "bg-emerald-400 animate-pulse" : "bg-space-400"}`} />
+            <span className={`w-2 h-2 rounded-full ${isEngineLoaded ? "bg-emerald-400 animate-pulse motion-reduce:animate-none" : "bg-space-400"}`} />
             {isEngineLoaded ? "🟢 Online" : "💤 Idle (conserving CPU/RAM)"}
           </span>
 
@@ -269,7 +269,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({ telemetry }) => {
 
       {/* S-06: Elevated Stress Alert Banner (Conditional) */}
       {isHighDistress && (
-        <div className="p-4 rounded-xl bg-amber-950/80 border border-amber-500 text-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-pulse shadow-glow-mild">
+        <div className="p-4 rounded-xl bg-amber-950/80 border border-amber-500 text-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-pulse motion-reduce:animate-none shadow-glow-mild">
           <div className="flex items-center gap-3">
             <AlertTriangle className="w-6 h-6 text-amber-400 shrink-0" />
             <div>

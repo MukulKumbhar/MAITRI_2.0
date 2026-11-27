@@ -387,7 +387,7 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
         </div>
 
         {/* PVT Interactive Target Area */}
-        <div className="flex flex-col items-center justify-center p-8 rounded-xl bg-[#070b12] border-2 border-space-800 relative min-h-[220px]">
+        <div className="flex flex-col items-center justify-center p-8 rounded-xl bg-space-950 border-2 border-space-800 relative min-h-[220px]">
           {pvtStatus === "IDLE" && (
             <div className="text-center space-y-2">
               <Brain className="w-12 h-12 text-space-500 mx-auto" />
@@ -409,8 +409,8 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
               onClick={handlePvtHit}
               className="text-center space-y-3 cursor-pointer w-full py-8 select-none"
             >
-              <div className="w-16 h-16 rounded-full border-2 border-dashed border-space-600 animate-spin mx-auto" />
-              <p className="text-xs font-mono text-space-400 uppercase tracking-widest animate-pulse">
+              <div className="w-16 h-16 rounded-full border-2 border-dashed border-space-600 animate-spin motion-reduce:animate-none mx-auto" />
+              <p className="text-xs font-mono text-space-400 uppercase tracking-widest animate-pulse motion-reduce:animate-none">
                 Awaiting Stimulus (Random ISI 2-10s)... Do Not False Start!
               </p>
             </div>
@@ -421,7 +421,7 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
               onClick={handlePvtHit}
               role="button"
               tabIndex={0}
-              className="w-full max-w-md py-6 rounded-xl bg-red-600 hover:bg-red-500 cursor-pointer text-center text-white select-none transition-all shadow-[0_0_35px_rgba(239,68,68,0.7)] animate-pulse"
+              className="w-full max-w-md py-6 rounded-xl bg-red-600 hover:bg-red-500 cursor-pointer text-center text-white select-none transition-all shadow-[0_0_35px_rgba(239,68,68,0.7)] animate-pulse motion-reduce:animate-none"
             >
               <div className="font-mono text-5xl font-extrabold tracking-wider">
                 {tickerMs} <span className="text-2xl font-normal">ms</span>
@@ -458,8 +458,8 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
                 PVT-B Vigilance Test Completed &amp; Cryptographically Logged
               </h3>
               <p className="text-xs text-space-300">
-                Mean RT: <strong className="text-white">{meanRt} ms</strong> • Valid Hits:{" "}
-                <strong className="text-white">{validHits}</strong> • Lapses:{" "}
+                Mean RT: <strong className="text-space-100">{meanRt} ms</strong> • Valid Hits:{" "}
+                <strong className="text-space-100">{validHits}</strong> • Lapses:{" "}
                 <strong className="text-amber-300">{lapses}</strong> • False Starts:{" "}
                 <strong className="text-red-300">{falseStarts}</strong>
               </p>
@@ -537,7 +537,7 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
                 ORBITAL DAY (46m)
               </div>
               <div
-                className="bg-gradient-to-r from-indigo-900 to-purple-950 h-full w-1/2 flex items-center justify-center text-[9px] font-mono text-space-300"
+                className="bg-gradient-to-r from-indigo-900 to-purple-950 h-full w-1/2 flex items-center justify-center text-[9px] font-mono text-slate-100"
               >
                 ORBITAL ECLIPSE (46m)
               </div>
@@ -746,7 +746,7 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
                         className={`w-8 h-8 rounded border text-xs font-bold transition flex items-center justify-center ${
                           currentVal === val
                             ? isItem9 && val > 0
-                              ? "bg-red-600 text-white border-red-500 animate-pulse"
+                              ? "bg-red-600 text-white border-red-500 animate-pulse motion-reduce:animate-none"
                               : "bg-purple-600 text-white border-purple-500 shadow-sm"
                             : "bg-space-900 border-space-700 text-space-400 hover:text-space-200"
                         }`}
@@ -779,7 +779,7 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
             <div
               className={`p-4 rounded-xl border mt-4 space-y-2 ${
                 screenerResult.safety_alert
-                  ? "bg-red-950/50 border-red-500 shadow-glow-critical animate-pulse"
+                  ? "bg-red-950/50 border-red-500 shadow-glow-critical animate-pulse motion-reduce:animate-none"
                   : "bg-space-850 border-space-700"
               }`}
             >
@@ -788,7 +788,7 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
                   <span className="text-xs text-space-300 font-bold uppercase">
                     {screenerResult.screener_type} SCORE:
                   </span>
-                  <span className="text-lg font-extrabold text-white">
+                  <span className="text-lg font-extrabold text-space-100">
                     {screenerResult.total_score} / {screenerResult.max_possible_score}
                   </span>
                   <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
@@ -796,7 +796,7 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
                   </span>
                 </div>
                 {screenerResult.safety_alert && (
-                  <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-red-600 text-white animate-pulse">
+                  <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-red-600 text-white animate-pulse motion-reduce:animate-none">
                     SAFETY GATE TRIGGERED
                   </span>
                 )}

@@ -52,7 +52,20 @@ def main() -> None:
 
     ensure_frontend_built()
 
-    import uvicorn
+    try:
+        import uvicorn
+    except ImportError:
+        venv311_python = _ROOT / "venv311" / "bin" / "python"
+        if venv311_python.exists() and sys.executable != str(venv311_python):
+            print(f"🔄 Re-executing with project Python 3.11 environment: {venv311_python}")
+            os.execv(str(venv311_python), [str(venv311_python)] + sys.argv)
+        print("❌ Error: 'uvicorn' is not installed in the active environment.")
+        print("💡 Solution: Activate the project environment:")
+        print("   source venv311/bin/activate")
+        print("   python run_maitri.py --port 8000")
+        print("   or run directly:")
+        print("   ./venv311/bin/python run_maitri.py --port 8000")
+        sys.exit(1)
 
     url = f"http://localhost:{args.port}"
     print(f"🚀 Launching Cockpit UI at: {url}")

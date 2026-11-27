@@ -111,13 +111,121 @@ INTENT_PATTERNS: Dict[str, List[str]] = {
         "checklist trauma", "trauma checklist", "acute trauma checklist",
         "emergency trauma", "open trauma checklist", "trauma emergency",
     ],
+    # ── All 9 primary tabs (corrected & expanded) ────────────────────────────
+    "navigate_overview": [
+        "overview", "open overview", "show overview", "go to overview",
+        "switch to overview", "tab overview", "home", "home screen", "main",
+        "mission status", "status overview", "open status", "radar", "radar view",
+        "health overview", "health summary", "open health overview", "summary",
+    ],
+    "navigate_cardio": [
+        "cardio", "open cardio", "show cardio", "go to cardio",
+        "switch to cardio", "cardiovascular", "heart rate variability", "hrv",
+        "hrv panel", "heart panel", "open cardiovascular", "tab cardio",
+        "heart rate panel", "ecg", "cardiac", "open cardiac", "arrhythmia",
+    ],
+    "navigate_neuro": [
+        "neuro", "open neuro", "show neuro", "go to neuro",
+        "switch to neuro", "cognitive", "cognition", "reaction test",
+        "pvt", "pvt tab", "circadian", "circadian tracker", "circadian tab",
+        "sleep tab", "sleep view", "open cognitive", "tab neuro", "neural",
+        "brain", "fatigue test", "alertness test", "psychomotor", "neurology",
+    ],
+    "navigate_cabin": [
+        "cabin", "open cabin", "show cabin", "go to cabin",
+        "switch to cabin", "eclss", "environment", "co2", "carbon dioxide",
+        "air quality", "air", "cabin environment", "tab cabin", "open eclss",
+        "oxygen level", "humidity", "temperature control", "eclss panel",
+    ],
+    "navigate_medical": [
+        "medical", "open medical", "show medical", "go to medical",
+        "switch to medical", "medical panel", "clinical", "clinical ai",
+        "clinical view", "open clinical", "checklists", "medical checklists",
+        "emergency checklists", "triage", "medical triage", "tab medical",
+        "open checklists", "first aid", "medical ai", "clinician",
+    ],
+    "navigate_logs": [
+        "open logs", "show logs", "mission logs", "go to logs", "switch to logs",
+        "tab two", "tab 2", "tab to", "tab too", "telemetry history", "log view", "show telemetry", "view logs",
+        "second tab", "open second tab", "switch to second tab", "switch tab 2", "switch to tab 2",
+        "switch tab two", "switch to tab two", "telemetry logs", "telemetry", "trends", "charts",
+        "analytics", "history", "tab logs", "open tab logs", "take me to logs",
+        "show logs tab", "logs tab", "database", "view telemetry", "show trends",
+        "logs", "log", "locks",
+    ],
+    "navigate_live": [
+        "open live feed", "open live", "show live", "live feed", "live seed", "live cockpit",
+        "go to live", "switch to live", "switch to live feed", "tab one", "tab 1", "tab won",
+        "monitoring", "dashboard", "open monitoring", "open cockpit", "show cockpit",
+        "switch to cockpit", "go to cockpit", "cockpit", "camera", "webcam", "astronaut feed",
+        "live stream", "live view", "first tab", "open first tab", "switch to first tab",
+        "switch tab 1", "switch to tab 1", "switch tab one", "switch to tab one",
+        "tab live", "open tab live", "take me to live", "take me to cockpit",
+        "show live tab", "live tab", "open feed", "feed", "seed", "live", "sensor lab",
+        "sensors", "video feed", "open sensors",
+    ],
+    "navigate_mission": [
+        "open mission", "show mission", "mission control", "go to mission",
+        "switch to mission", "switch to mission control", "tab three", "tab 3",
+        "demo scenarios", "control panel", "demo", "run demo", "third tab",
+        "open third tab", "switch to third tab", "switch tab 3", "switch to tab 3",
+        "switch tab three", "switch to tab three", "dtn", "outbox", "dossier", "simulation",
+        "tab demo", "open tab demo", "take me to demo", "show demo", "switch to demo",
+        "tab mission", "open tab mission", "scenarios", "mission",
+    ],
+    "navigate_support": [
+        "open support", "psychological support", "ai support", "go to support",
+        "switch to support", "tab four", "tab 4", "tab for", "tab fore", "mental health", "counselor",
+        "psych support", "open ai support", "fourth tab", "open fourth tab", "switch to fourth tab",
+        "switch tab 4", "switch to tab 4", "switch tab four", "switch to tab four",
+        "chat", "open chat", "doctor", "talk to maitri", "tab support",
+        "open tab support", "take me to support", "show support",
+        "support engine", "psychological", "support", "psych", "psychiatry",
+    ],
+    # ── Theme control intents ──────────────────────────────────────────────────
+    "theme_light": [
+        "switch to white", "white theme", "light theme", "light mode", "day mode",
+        "bright mode", "white mode", "switch to light", "enable light theme",
+        "enable day mode", "day theme", "scientific white", "white background",
+        "switch to day", "bright display", "light display",
+    ],
+    "theme_dark": [
+        "switch to dark", "dark theme", "dark mode", "space mode", "enable dark",
+        "enable dark mode", "night mode", "switch to dark mode", "dark background",
+        "dark display", "space theme", "enable space mode",
+    ],
+    "theme_circadian": [
+        "circadian mode", "red mode", "circadian shift", "night shift",
+        "620 nanometer", "620nm", "red light mode", "enable circadian",
+        "enable red light", "low melatonin mode", "melatonin mode",
+        "night vision mode", "night vision", "red filter",
+    ],
+    # ── Mic / UI control intents ──────────────────────────────────────────────
+    "toggle_mic": [
+        "mute microphone", "unmute microphone", "toggle microphone", "toggle mic",
+        "mic off", "mic on", "disable mic", "enable mic",
+        "stop microphone", "start microphone", "silence mic",
+    ],
+    "open_bist": [
+        "run diagnostics", "open bist", "system self test", "self test",
+        "open diagnostics", "diagnostic check", "run self test", "bist",
+        "audit ledger", "open audit", "security check",
+    ],
+    "open_study": [
+        "open study", "open guide", "hands free guide", "ergonomics guide",
+        "open ergonomics", "open help", "help", "study mode", "reference guide",
+        "open reference", "operations guide",
+    ],
+    "open_voice_debug": [
+        "open voice debug", "voice debug", "voice hud", "open voice hud",
+        "voice diagnostics", "debug voice", "open voice panel",
+    ],
+    # ── Legacy aliases kept for backward compat ───────────────────────────────
     "navigate_clinical": [
-        "open clinical", "show clinical", "clinical panel", "go to clinical",
-        "switch to clinical", "clinical view", "clinical dashboard",
+        "open clinical legacy", "clinical panel legacy",
     ],
     "navigate_sleep": [
-        "open sleep", "show sleep", "circadian tracker", "go to sleep view",
-        "switch to sleep", "sleep panel", "circadian panel",
+        "open sleep legacy", "sleep panel legacy",
     ],
 }
 

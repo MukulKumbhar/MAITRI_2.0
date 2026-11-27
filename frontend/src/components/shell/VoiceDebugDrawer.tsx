@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { VoiceDebugInfo } from "../../types";
-import { X, Mic, Volume2, Shield, Sliders, Check, AlertCircle } from "lucide-react";
+import { X, Mic, Volume2, Shield, Sliders } from "lucide-react";
 import { audioService } from "../../services/audioSocket";
 
 interface VoiceDebugDrawerProps {
@@ -18,10 +18,17 @@ export const VoiceDebugDrawer: React.FC<VoiceDebugDrawerProps> = ({
   isCapturing,
   onToggleMic,
 }) => {
-  if (!isOpen) return null;
-
   const [gain, setGain] = useState<number>(debugState.gain || 1.0);
   const [threshold, setThreshold] = useState<number>(debugState.threshold || 0.03);
+
+  useEffect(() => {
+    if (isOpen) {
+      setGain(debugState.gain || 1.0);
+      setThreshold(debugState.threshold || 0.03);
+    }
+  }, [isOpen, debugState.gain, debugState.threshold]);
+
+  if (!isOpen) return null;
 
   const handleGainChange = (newGain: number) => {
     setGain(newGain);
@@ -42,7 +49,7 @@ export const VoiceDebugDrawer: React.FC<VoiceDebugDrawerProps> = ({
       {/* Header */}
       <div className="p-4 border-b border-space-700 bg-space-850 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <Mic className={`w-5 h-5 ${debugState.is_speaking ? "text-emerald-400 animate-pulse" : "text-space-400"}`} />
+          <Mic className={`w-5 h-5 ${debugState.is_speaking ? "text-emerald-400 animate-pulse motion-reduce:animate-none" : "text-space-400"}`} />
           <h3 className="font-bold text-xs uppercase tracking-wider text-space-100">
             Acoustic & Voice Control HUD
           </h3>
@@ -140,7 +147,7 @@ export const VoiceDebugDrawer: React.FC<VoiceDebugDrawerProps> = ({
           <div className="p-2 rounded bg-space-950 border border-space-700 font-mono text-xs min-h-[48px] space-y-1">
             {debugState.last_interim && (
               <p className="text-cyan-400/80 italic">
-                &gt; {debugState.last_interim} <span className="animate-pulse">...</span>
+                &gt; {debugState.last_interim} <span className="animate-pulse motion-reduce:animate-none">...</span>
               </p>
             )}
             {debugState.last_transcript ? (
@@ -181,7 +188,7 @@ export const VoiceDebugDrawer: React.FC<VoiceDebugDrawerProps> = ({
 
           {/* Safety Confirmation Gate Alert if active */}
           {debugState.safety_awaiting && (
-            <div className="p-2.5 rounded bg-amber-950/80 border border-amber-500 text-amber-200 text-xs space-y-1 animate-pulse">
+            <div className="p-2.5 rounded bg-amber-950/80 border border-amber-500 text-amber-200 text-xs space-y-1 animate-pulse motion-reduce:animate-none">
               <div className="flex items-center gap-1.5 font-bold">
                 <Shield className="w-4 h-4 text-amber-400" />
                 SAFETY GATE CHALLENGE ACTIVE

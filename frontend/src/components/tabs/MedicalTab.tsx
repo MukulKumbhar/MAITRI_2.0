@@ -224,7 +224,13 @@ export const MedicalTab: React.FC = () => {
                 }`}
               >
                 <span>{cl.title.split(" ")[0]}</span>
-                <span className="text-[9px] px-1 py-0.2 rounded bg-black/40">
+                <span
+                  className={`text-[9px] px-1 py-0.2 rounded ${
+                    selectedChecklistId === cl.id
+                      ? "bg-black/25 text-white"
+                      : "bg-space-800 text-space-300"
+                  }`}
+                >
                   {cl.priority}
                 </span>
               </button>
@@ -326,7 +332,7 @@ export const MedicalTab: React.FC = () => {
                       aria-label={`Listen to step ${step.step_number} instructions`}
                       className={`p-2 rounded-lg border text-xs font-mono flex items-center gap-1 shrink-0 transition ${
                         isSpeaking
-                          ? "bg-cyan-500/30 text-cyan-300 border-cyan-500 animate-pulse"
+                          ? "bg-cyan-500/30 text-cyan-300 border-cyan-500 animate-pulse motion-reduce:animate-none"
                           : "bg-space-800 text-space-400 hover:text-space-200 border-space-700"
                       }`}
                       title="Read Step Aloud (Voice Talkback)"

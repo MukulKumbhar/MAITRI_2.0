@@ -9,6 +9,8 @@ export type TabId =
   | "mission"
   | "support";
 
+export type ThemeMode = "dark" | "light" | "circadian";
+
 export type StressLevel = "NOMINAL" | "MILD" | "ELEVATED" | "CRITICAL";
 
 export interface EmotionProbs {

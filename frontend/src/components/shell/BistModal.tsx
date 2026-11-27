@@ -167,7 +167,7 @@ export const BistModal: React.FC<BistModalProps> = ({
               disabled={isRunning}
               className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-medium text-xs flex items-center gap-2 disabled:opacity-50 transition shadow-glow-nominal"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? "animate-spin" : ""}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? "animate-spin motion-reduce:animate-none" : ""}`} />
               {isRunning ? "Running Diagnostic..." : "Run Diagnostic Now"}
             </button>
           </div>

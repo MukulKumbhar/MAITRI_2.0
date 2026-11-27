@@ -5,10 +5,36 @@ export type TelemetryCallback = (data: TelemetryPayload) => void;
 class TelemetrySocketService {
   private ws: WebSocket | null = null;
   private listeners: Set<TelemetryCallback> = new Set();
-  private isConnected: boolean = false;
   private lastPayload: TelemetryPayload | null = null;
+  private pendingPayload: TelemetryPayload | null = null;
+  private visibilityBound: boolean = false;
+
+  private bindVisibilityListener(): void {
+    if (this.visibilityBound || typeof document === "undefined") {
+      return;
+    }
+    this.visibilityBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && this.pendingPayload) {
+        const latest = this.pendingPayload;
+        this.pendingPayload = null;
+        this.notifyListeners(latest);
+      }
+    });
+  }
+
+  private notifyListeners(payload: TelemetryPayload): void {
+    this.listeners.forEach((listener) => {
+      try {
+        listener(payload);
+      } catch (e) {
+        console.error(e);
+      }
+    });
+  }
 
   public connect(): void {
+    this.bindVisibilityListener();
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -21,28 +47,35 @@ class TelemetrySocketService {
       this.ws = new WebSocket(wsUrl);
 
       this.ws.onopen = () => {
-        this.isConnected = true;
         console.log("⚡ Telemetry WS connected");
       };
 
       this.ws.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data) as TelemetryPayload;
+          const prev = this.lastPayload;
+          const isCriticalTransition =
+            Boolean(
+              payload.watchdog?.state &&
+                payload.watchdog.state !== "NORMAL" &&
+                payload.watchdog.state !== prev?.watchdog?.state
+            ) ||
+            (payload.alarms?.high_count ?? 0) > (prev?.alarms?.high_count ?? 0) ||
+            (payload.alarms?.unacknowledged_count ?? 0) > (prev?.alarms?.unacknowledged_count ?? 0);
+
           this.lastPayload = payload;
-          this.listeners.forEach((listener) => {
-            try {
-              listener(payload);
-            } catch (e) {
-              console.error(e);
-            }
-          });
+          if (typeof document !== "undefined" && document.hidden && !isCriticalTransition) {
+            this.pendingPayload = payload;
+            return;
+          }
+          this.pendingPayload = null;
+          this.notifyListeners(payload);
         } catch (e) {
           console.error("Telemetry JSON parse error", e);
         }
       };
 
       this.ws.onclose = () => {
-        this.isConnected = false;
         setTimeout(() => this.connect(), 2000);
       };
 

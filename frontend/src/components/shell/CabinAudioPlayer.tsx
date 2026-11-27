@@ -80,20 +80,20 @@ export const CabinAudioPlayer: React.FC = () => {
       <div className="bg-space-900/95 border border-cyan-500/50 rounded-xl p-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-cyan-950 border border-cyan-500/40 flex items-center justify-center shrink-0">
-            <Volume2 className={`w-4 h-4 text-cyan-400 ${isPlaying ? "animate-pulse" : ""}`} />
+            <Volume2 className={`w-4 h-4 text-cyan-400 ${isPlaying ? "animate-pulse motion-reduce:animate-none" : ""}`} />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="font-mono text-[10px] tracking-wider uppercase text-cyan-400 font-bold flex items-center gap-1">
-                <Radio className="w-3 h-3 text-cyan-400 animate-pulse" />
+                <Radio className="w-3 h-3 text-cyan-400 animate-pulse motion-reduce:animate-none" />
                 AI Talkback
               </span>
               <span className="text-space-400 text-[10px] font-mono">{currentMessage.timestamp}</span>
               {isPlaying && (
                 <div className="flex items-center gap-0.5 h-3">
-                  <span className="w-1 bg-cyan-400 rounded-full animate-bounce h-2" style={{ animationDelay: "0ms" }} />
-                  <span className="w-1 bg-cyan-400 rounded-full animate-bounce h-3" style={{ animationDelay: "150ms" }} />
-                  <span className="w-1 bg-cyan-400 rounded-full animate-bounce h-1.5" style={{ animationDelay: "300ms" }} />
+                  <span className="w-1 bg-cyan-400 rounded-full animate-bounce motion-reduce:animate-none h-2" style={{ animationDelay: "0ms" }} />
+                  <span className="w-1 bg-cyan-400 rounded-full animate-bounce motion-reduce:animate-none h-3" style={{ animationDelay: "150ms" }} />
+                  <span className="w-1 bg-cyan-400 rounded-full animate-bounce motion-reduce:animate-none h-1.5" style={{ animationDelay: "300ms" }} />
                 </div>
               )}
             </div>

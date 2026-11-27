@@ -6,6 +6,7 @@ import {
   setSensorScenario,
 } from "../../services/api";
 import { telemetrySocketService } from "../../services/telemetrySocket";
+import { getThemePalette, useActiveTheme } from "../../utils/theme";
 import {
   Heart,
   Activity,
@@ -26,6 +27,11 @@ interface CardioTabProps {
 }
 
 export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
+  const theme = useActiveTheme();
+  const palette = getThemePalette(theme);
+  const paletteRef = useRef(palette);
+  paletteRef.current = palette;
+  const renderStaticRef = useRef<(() => void) | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Sensor Adapter status
@@ -104,7 +110,8 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    let animId: number;
+    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let animId: number | null = null;
     let sweepX = 0;
     const hrVal = telemetry?.vitals?.heart_rate ?? manualHr ?? 75;
     // Calculate cardiac period in seconds (e.g. 75 bpm -> 0.8s)
@@ -118,43 +125,38 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
     const points: number[] = new Array(width).fill(midY);
     let sampleCounter = 0;
 
-    const render = () => {
-      // Advance sweep
-      const samplesPerFrame = 3;
-      for (let s = 0; s < samplesPerFrame; s++) {
-        sampleCounter++;
-        // Lead-II synthetic waveform generator (P-Q-R-S-T)
-        // Cycle phase from 0 to 1
-        const cycleProgress = (sampleCounter % Math.round(180 / bps)) / (180 / bps);
-        let amp = 0;
-
-        if (cycleProgress >= 0.12 && cycleProgress <= 0.20) {
-          // P Wave (atrial depolarization)
-          amp = 8 * Math.sin(((cycleProgress - 0.12) / 0.08) * Math.PI);
-        } else if (cycleProgress >= 0.26 && cycleProgress < 0.28) {
-          // Q Wave (septal depolarization)
-          amp = -6;
-        } else if (cycleProgress >= 0.28 && cycleProgress <= 0.33) {
-          // R Wave (ventricular depolarization peak)
-          amp = 48 * Math.sin(((cycleProgress - 0.28) / 0.05) * Math.PI);
-        } else if (cycleProgress > 0.33 && cycleProgress <= 0.36) {
-          // S Wave (late ventricular)
-          amp = -14 * Math.sin(((cycleProgress - 0.33) / 0.03) * Math.PI);
-        } else if (cycleProgress >= 0.44 && cycleProgress <= 0.58) {
-          // T Wave (ventricular repolarization)
-          amp = 14 * Math.sin(((cycleProgress - 0.44) / 0.14) * Math.PI);
-        }
-
-        points[sweepX] = midY - amp;
-        sweepX = (sweepX + 1) % width;
+    const sampleAmplitude = (sampleIdx: number, rateBps: number): number => {
+      const cycleLen = 180 / rateBps;
+      const cycleProgress = (sampleIdx % Math.round(cycleLen)) / cycleLen;
+      if (cycleProgress >= 0.12 && cycleProgress <= 0.20) {
+        return 8 * Math.sin(((cycleProgress - 0.12) / 0.08) * Math.PI);
       }
+      if (cycleProgress >= 0.26 && cycleProgress < 0.28) {
+        return -6;
+      }
+      if (cycleProgress >= 0.28 && cycleProgress <= 0.33) {
+        return 48 * Math.sin(((cycleProgress - 0.28) / 0.05) * Math.PI);
+      }
+      if (cycleProgress > 0.33 && cycleProgress <= 0.36) {
+        return -14 * Math.sin(((cycleProgress - 0.33) / 0.03) * Math.PI);
+      }
+      if (cycleProgress >= 0.44 && cycleProgress <= 0.58) {
+        return 14 * Math.sin(((cycleProgress - 0.44) / 0.14) * Math.PI);
+      }
+      return 0;
+    };
 
-      // Draw background grid
-      ctx.fillStyle = "#070c14";
+    const eraseWidth = 20;
+
+    const drawFrame = (showEraseBar: boolean) => {
+      const p = paletteRef.current;
+
+      // Draw background
+      ctx.fillStyle = p.ecgBg;
       ctx.fillRect(0, 0, width, height);
 
       // Medical ECG Grid (5mm & 1mm style)
-      ctx.strokeStyle = "rgba(14, 30, 48, 0.7)";
+      ctx.strokeStyle = p.ecgMinorGrid;
       ctx.lineWidth = 0.5;
       for (let x = 0; x < width; x += 15) {
         ctx.beginPath();
@@ -170,7 +172,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
       }
 
       // Major grid (75px)
-      ctx.strokeStyle = "rgba(0, 229, 255, 0.08)";
+      ctx.strokeStyle = p.ecgMajorGrid;
       ctx.lineWidth = 1;
       for (let x = 0; x < width; x += 75) {
         ctx.beginPath();
@@ -186,20 +188,21 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
       }
 
       // Erase bar ahead of sweep
-      const eraseWidth = 20;
-      ctx.fillStyle = "#070c14";
-      ctx.fillRect(sweepX, 0, eraseWidth, height);
+      if (showEraseBar) {
+        ctx.fillStyle = p.ecgBg;
+        ctx.fillRect(sweepX, 0, eraseWidth, height);
+      }
 
       // Render ECG Waveform trace
       ctx.beginPath();
-      ctx.strokeStyle = hrVal > 110 ? "#f87171" : hrVal < 50 ? "#facc15" : "#00e5ff";
+      ctx.strokeStyle = hrVal > 110 ? p.ecgTachy : hrVal < 50 ? p.ecgBrady : p.ecgNominal;
       ctx.lineWidth = 2;
       ctx.shadowColor = ctx.strokeStyle;
-      ctx.shadowBlur = 8;
+      ctx.shadowBlur = p.ecgShadowBlur;
 
       let first = true;
       for (let i = 0; i < width; i++) {
-        if (i >= sweepX && i < sweepX + eraseWidth) {
+        if (showEraseBar && i >= sweepX && i < sweepX + eraseWidth) {
           first = true;
           continue;
         }
@@ -212,13 +215,92 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
       }
       ctx.stroke();
       ctx.shadowBlur = 0;
+    };
 
+    const renderStaticFrame = () => {
+      for (let x = 0; x < width; x++) {
+        points[x] = midY - sampleAmplitude(x, bps);
+      }
+      drawFrame(false);
+    };
+    renderStaticRef.current = renderStaticFrame;
+
+    const stopLoop = () => {
+      if (animId !== null) {
+        cancelAnimationFrame(animId);
+        animId = null;
+      }
+    };
+
+    const render = () => {
+      if (document.hidden || motionQuery.matches) {
+        animId = null;
+        return;
+      }
+
+      // Advance sweep
+      const samplesPerFrame = 3;
+      for (let s = 0; s < samplesPerFrame; s++) {
+        sampleCounter++;
+        points[sweepX] = midY - sampleAmplitude(sampleCounter, bps);
+        sweepX = (sweepX + 1) % width;
+      }
+
+      drawFrame(true);
       animId = requestAnimationFrame(render);
     };
 
-    animId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(animId);
+    const startLoop = () => {
+      if (animId === null && !document.hidden && !motionQuery.matches) {
+        animId = requestAnimationFrame(render);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else if (motionQuery.matches) {
+        renderStaticFrame();
+      } else {
+        startLoop();
+      }
+    };
+
+    const handleMotionChange = () => {
+      if (motionQuery.matches) {
+        stopLoop();
+        renderStaticFrame();
+      } else if (!document.hidden) {
+        startLoop();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    motionQuery.addEventListener("change", handleMotionChange);
+
+    if (motionQuery.matches) {
+      renderStaticFrame();
+    } else if (!document.hidden) {
+      startLoop();
+    }
+
+    return () => {
+      stopLoop();
+      renderStaticRef.current = null;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      motionQuery.removeEventListener("change", handleMotionChange);
+    };
   }, [telemetry?.vitals?.heart_rate, manualHr]);
+
+  // Redraw static ECG immediately on theme change while in reduced-motion mode
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      renderStaticRef.current?.();
+    }
+  }, [palette]);
 
   // Derived metrics
   const hr = telemetry?.vitals?.heart_rate ?? manualHr;
@@ -251,7 +333,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-space-800 pb-3 mb-4">
           <div>
             <div className="flex items-center gap-2">
-              <Activity className="w-5 h-5 text-cyan-400 animate-pulse" />
+              <Activity className="w-5 h-5 text-cyan-400 animate-pulse motion-reduce:animate-none" />
               <h2 className="text-sm font-bold text-space-100 uppercase tracking-wider">
                 Continuous Lead-II Electrocardiogram (ECG) & Rhythm Monitor
               </h2>
@@ -272,7 +354,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
         </div>
 
         {/* ECG Waveform Canvas */}
-        <div className="w-full h-48 md:h-56 rounded-lg overflow-hidden border border-space-800 bg-[#070c14] relative">
+        <div className="w-full h-48 md:h-56 rounded-lg overflow-hidden border border-space-800 bg-space-950 relative">
           <canvas
             ref={canvasRef}
             width={900}

@@ -8,12 +8,12 @@ import {
   acknowledgeAlarm,
   pauseAlarmAudio,
 } from "../../services/api";
+import { getThemePalette, useActiveTheme } from "../../utils/theme";
 import {
   Heart,
   Brain,
   Gauge,
   Stethoscope,
-  ShieldAlert,
   AlertTriangle,
   CheckCircle,
   Eye,
@@ -36,6 +36,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   telemetry,
   onNavigateTab,
 }) => {
+  const theme = useActiveTheme();
+  const palette = getThemePalette(theme);
   const [ackLoading, setAckLoading] = useState<string | null>(null);
 
   // ── Alarms Handling ────────────────────────────────────────────────────────
@@ -78,11 +80,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const vigilanceScore = watchdogNormal ? 92 : telemetry?.watchdog?.state === "CHECK_IN" ? 55 : 20;
 
   const radarValues = [
-    { label: "Cardio", score: cardioScore, color: "#00e5ff" },
-    { label: "Neuro", score: neuroScore, color: "#d500f9" },
-    { label: "Affect", score: affectScore, color: "#ffd600" },
-    { label: "Cabin", score: cabinScore, color: "#2ecc71" },
-    { label: "Vigilance", score: vigilanceScore, color: "#2979ff" },
+    { label: "Cardio", score: cardioScore, color: palette.radarSeriesColors[0] },
+    { label: "Neuro", score: neuroScore, color: palette.radarSeriesColors[1] },
+    { label: "Affect", score: affectScore, color: palette.radarSeriesColors[2] },
+    { label: "Cabin", score: cabinScore, color: palette.radarSeriesColors[3] },
+    { label: "Vigilance", score: vigilanceScore, color: palette.radarSeriesColors[4] },
   ];
 
   // SVG 5-Axis Radar polygon points (Center 130, 130, Radius 85)
@@ -121,7 +123,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           aria-label="Active Clinical Alarm Notification"
           className={`p-4 rounded-xl border backdrop-blur-md transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-lg ${
             topAlarm.priority === "HIGH"
-              ? "bg-red-950/50 border-red-500/60 shadow-glow-critical animate-pulse-slow"
+              ? "bg-red-950/50 border-red-500/60 shadow-glow-critical animate-pulse-slow motion-reduce:animate-none"
               : topAlarm.priority === "MEDIUM"
               ? "bg-amber-950/40 border-amber-500/50 shadow-glow-mild"
               : "bg-space-900 border-space-700"
@@ -131,7 +133,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             <div
               className={`p-2.5 rounded-lg border ${
                 topAlarm.priority === "HIGH"
-                  ? "bg-red-500/20 text-red-300 border-red-500/40 animate-pulse"
+                  ? "bg-red-500/20 text-red-300 border-red-500/40 animate-pulse motion-reduce:animate-none"
                   : "bg-amber-500/20 text-amber-300 border-amber-500/40"
               }`}
             >
@@ -312,7 +314,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           <div className="py-4 flex items-center justify-center">
             <svg
               viewBox="0 0 260 260"
-              className="w-64 h-64 overflow-visible filter drop-shadow-[0_0_12px_rgba(0,229,255,0.25)]"
+              className={`w-64 h-64 overflow-visible ${
+                theme === "light"
+                  ? "filter drop-shadow-[0_0_8px_rgba(2,132,199,0.12)]"
+                  : "filter drop-shadow-[0_0_12px_rgba(0,229,255,0.25)]"
+              }`}
             >
               {/* Concentric Guide Rings */}
               {[0.25, 0.5, 0.75, 1.0].map((frac, idx) => (
@@ -322,7 +328,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   cy={cy}
                   r={rMax * frac}
                   fill="none"
-                  stroke="#1e2b42"
+                  stroke={palette.radarGuideStroke}
                   strokeDasharray={frac < 1.0 ? "2 3" : undefined}
                   strokeWidth="1"
                 />
@@ -339,7 +345,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     y1={cy}
                     x2={x2}
                     y2={y2}
-                    stroke="#1e2b42"
+                    stroke={palette.radarGuideStroke}
                     strokeWidth="1"
                   />
                 );
@@ -348,8 +354,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               {/* Dynamic Radar Fill Area */}
               <polygon
                 points={polygonPoints}
-                fill="rgba(0, 229, 255, 0.22)"
-                stroke="#00e5ff"
+                fill={palette.radarPolyFill}
+                stroke={palette.radarPolyStroke}
                 strokeWidth="2.5"
                 strokeLinejoin="round"
                 className="transition-all duration-300"
@@ -368,7 +374,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       cy={y}
                       r="4.5"
                       fill={item.color}
-                      stroke="#05070a"
+                      stroke={palette.radarVertexStroke}
                       strokeWidth="1.5"
                       className="transition-all duration-300"
                     />
@@ -377,7 +383,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                       y={ly}
                       textAnchor="middle"
                       dominantBaseline="central"
-                      fill="#94a3b8"
+                      fill={palette.radarLabelFill}
                       fontSize="11"
                       fontFamily="JetBrains Mono, monospace"
                       fontWeight="bold"
@@ -435,7 +441,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <div className="flex justify-center sm:col-span-1">
                 <div className="relative w-36 h-36 rounded-full border-2 border-cyan-500/30 flex items-center justify-center p-2 bg-space-950/60 shadow-inner">
                   {/* Concentric rings */}
-                  <div className="absolute inset-2 rounded-full border border-dashed border-cyan-500/40 animate-spin" style={{ animationDuration: "20s" }} />
+                  <div className="absolute inset-2 rounded-full border border-dashed border-cyan-500/40 animate-spin motion-reduce:animate-none" style={{ animationDuration: "20s" }} />
                   <div className="absolute inset-5 rounded-full border border-space-700" />
                   {/* Crosshairs */}
                   <div className="absolute inset-x-0 top-1/2 h-px bg-cyan-500/50" />
@@ -516,7 +522,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               <span
                 className={`px-3 py-1 rounded-lg text-xs font-mono font-bold border ${
                   stressPct > 75
-                    ? "bg-red-500/20 text-red-300 border-red-500/50 animate-pulse"
+                    ? "bg-red-500/20 text-red-300 border-red-500/50 animate-pulse motion-reduce:animate-none"
                     : stressPct > 55
                     ? "bg-orange-500/20 text-orange-300 border-orange-500/50"
                     : stressPct > 35

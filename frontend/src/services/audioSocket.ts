@@ -9,7 +9,6 @@ class AudioService {
   private workletNode: AudioWorkletNode | null = null;
   private eventListeners: Set<AudioEventHandler> = new Set();
   private isCapturing: boolean = false;
-  private isConnected: boolean = false;
 
   public debugState: VoiceDebugInfo = {
     rms: 0.0,
@@ -41,7 +40,6 @@ class AudioService {
       this.ws.binaryType = "arraybuffer";
 
       this.ws.onopen = () => {
-        this.isConnected = true;
         console.log("🎙️ Audio WS connected");
       };
 
@@ -57,7 +55,6 @@ class AudioService {
       };
 
       this.ws.onclose = () => {
-        this.isConnected = false;
         setTimeout(() => this.connect(), 3000);
       };
 
@@ -75,27 +72,29 @@ class AudioService {
   }
 
   private handleServerEvent(event: any): void {
+    const nextDebug: VoiceDebugInfo = { ...this.debugState };
     if (event.type === "audio_level") {
-      this.debugState.rms = event.rms;
-      this.debugState.db = event.db;
-      this.debugState.is_speaking = event.is_speaking;
+      nextDebug.rms = event.rms;
+      nextDebug.db = event.db;
+      nextDebug.is_speaking = event.is_speaking;
       if (event.debug) {
-        this.debugState.gain = event.debug.gain ?? this.debugState.gain;
-        this.debugState.threshold = event.debug.threshold ?? this.debugState.threshold;
-        this.debugState.vosk_ready = event.debug.vosk_ready ?? this.debugState.vosk_ready;
-        this.debugState.last_intent = event.debug.last_intent;
-        this.debugState.last_confidence = event.debug.last_confidence ?? 0;
-        this.debugState.safety_awaiting = !!event.debug.safety_awaiting;
+        nextDebug.gain = event.debug.gain ?? nextDebug.gain;
+        nextDebug.threshold = event.debug.threshold ?? nextDebug.threshold;
+        nextDebug.vosk_ready = event.debug.vosk_ready ?? nextDebug.vosk_ready;
+        nextDebug.last_intent = event.debug.last_intent;
+        nextDebug.last_confidence = event.debug.last_confidence ?? 0;
+        nextDebug.safety_awaiting = !!event.debug.safety_awaiting;
       }
     } else if (event.type === "asr_interim_transcript") {
-      this.debugState.last_interim = event.transcript;
+      nextDebug.last_interim = event.transcript;
     } else if (event.type === "asr_final_transcript") {
-      this.debugState.last_transcript = event.transcript;
-      this.debugState.last_latency_ms = event.latency_ms ?? 0;
-      this.debugState.last_status = "TRANSCRIPT";
+      nextDebug.last_transcript = event.transcript;
+      nextDebug.last_latency_ms = event.latency_ms ?? 0;
+      nextDebug.last_status = "TRANSCRIPT";
     } else if (event.type === "voice_action_dispatched") {
-      this.debugState.last_status = `ACTION: ${event.action}`;
+      nextDebug.last_status = `ACTION: ${event.action}`;
     }
+    this.debugState = nextDebug;
 
     // Broadcast event to all listeners
     this.eventListeners.forEach((listener) => {

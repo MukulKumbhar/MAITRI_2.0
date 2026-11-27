@@ -21,13 +21,13 @@ export const WatchdogBanner: React.FC<WatchdogBannerProps> = ({
     <div
       className={`px-6 py-3 border-b flex flex-col sm:flex-row items-center justify-between gap-3 transition-all ${
         isIncapacitated
-          ? "bg-red-950/90 border-red-500/80 text-red-200 animate-pulse shadow-glow-critical"
+          ? "bg-red-950/90 border-red-500/80 text-red-200 animate-pulse motion-reduce:animate-none shadow-glow-critical"
           : "bg-amber-950/80 border-amber-500/80 text-amber-200"
       }`}
     >
       <div className="flex items-center gap-3">
         {isIncapacitated ? (
-          <ShieldAlert className="w-6 h-6 text-red-400 shrink-0 animate-bounce" />
+          <ShieldAlert className="w-6 h-6 text-red-400 shrink-0 animate-bounce motion-reduce:animate-none" />
         ) : (
           <AlertTriangle className="w-6 h-6 text-amber-400 shrink-0" />
         )}

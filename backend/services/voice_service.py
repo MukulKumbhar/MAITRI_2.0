@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import struct
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional
@@ -27,7 +28,7 @@ _SPEECH_RMS_THRESHOLD: float = 0.03   # Linear RMS threshold (approx -30 dB)
 _SPEECH_CHUNK_SIZE: int = 1600        # 100ms @ 16kHz samples
 _RMS_WINDOW_SIZE: int = 8             # Number of recent chunks for smoothed RMS
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", str(Path(__file__).resolve().parent.parent.parent)))
 _VOSK_MODEL_DIR = _PROJECT_ROOT / "models" / "vosk"
 
 _standalone_piper = None
@@ -229,6 +230,18 @@ class VoiceService:
             }
         })
 
+        # ── Route audio to SER emotion ring-buffer (non-blocking) ──────────────
+        # Converts int16 PCM → float32 and feeds VoiceDetector, which runs the
+        # DAP + Wav2Vec2/MLP SER pipeline updating state.live.voice_emotion.
+        try:
+            import numpy as _np
+            from modules.voice_module import get_or_create_voice_detector
+            _float_samples = _np.array(samples, dtype=_np.float32) / 32768.0
+            _vd = get_or_create_voice_detector(live_state=state.live)
+            _vd.push_audio_chunk(_float_samples)
+        except Exception as _ser_exc:
+            logger.debug("SER push skipped: %s", _ser_exc)
+
         # Feed PCM to Vosk if available
         if self._vosk_ready and self._vosk_rec:
             # If mic gain is applied, scale PCM samples
@@ -331,12 +344,50 @@ class VoiceService:
         elif intent == "navigate_support":
             await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "support"})
             await self._speak_feedback("Connecting to psychological support engine.")
-        elif intent == "navigate_clinical":
-            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "clinical"})
+        elif intent == "navigate_overview":
+            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "overview"})
+            await self._speak_feedback("Switching to mission overview and health radar.")
+        elif intent == "navigate_cardio":
+            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "cardio"})
+            await self._speak_feedback("Opening cardiovascular and HRV monitoring panel.")
+        elif intent == "navigate_neuro":
+            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "neuro"})
+            await self._speak_feedback("Opening neuro-cognitive and circadian tracker.")
+        elif intent == "navigate_cabin":
+            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "cabin"})
+            await self._speak_feedback("Opening ECLSS cabin environment monitoring.")
+        elif intent == "navigate_medical":
+            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "medical"})
+            await self._speak_feedback("Opening clinical AI and medical checklists.")
+        elif intent in ("navigate_clinical",):
+            # Legacy alias → medical tab
+            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "medical"})
             await self._speak_feedback("Opening clinical monitoring and diagnostics panel.")
-        elif intent == "navigate_sleep":
-            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "sleep"})
+        elif intent in ("navigate_sleep",):
+            # Legacy alias → neuro tab
+            await self._emit({"type": "voice_action_dispatched", "action": "navigate", "target": "neuro"})
             await self._speak_feedback("Opening circadian and orbital cycle tracker.")
+        elif intent == "theme_light":
+            await self._emit({"type": "voice_action_dispatched", "action": "set_theme", "theme": "light"})
+            await self._speak_feedback("Switching to scientific white display mode.")
+        elif intent == "theme_dark":
+            await self._emit({"type": "voice_action_dispatched", "action": "set_theme", "theme": "dark"})
+            await self._speak_feedback("Switching to deep-space dark display mode.")
+        elif intent == "theme_circadian":
+            await self._emit({"type": "voice_action_dispatched", "action": "set_theme", "theme": "circadian"})
+            await self._speak_feedback("Enabling 620 nanometre circadian night shift mode.")
+        elif intent == "toggle_mic":
+            await self._emit({"type": "voice_action_dispatched", "action": "toggle_mic"})
+            await self._speak_feedback("Microphone toggle requested.")
+        elif intent == "open_bist":
+            await self._emit({"type": "voice_action_dispatched", "action": "open_bist"})
+            await self._speak_feedback("Opening built-in self-test and audit ledger.")
+        elif intent == "open_study":
+            await self._emit({"type": "voice_action_dispatched", "action": "open_study"})
+            await self._speak_feedback("Opening astronaut hands-free ergonomics guide.")
+        elif intent == "open_voice_debug":
+            await self._emit({"type": "voice_action_dispatched", "action": "open_voice_debug"})
+            await self._speak_feedback("Opening voice diagnostics HUD.")
 
         elif intent == "start_pvt":
             from modules.pvt_module import PVTSession

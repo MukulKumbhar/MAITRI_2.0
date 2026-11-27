@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { TabId, TelemetryPayload, VoiceDebugInfo } from "./types";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { TabId, TelemetryPayload, ThemeMode, VoiceDebugInfo } from "./types";
 import { Header } from "./components/shell/Header";
 import { WatchdogBanner } from "./components/shell/WatchdogBanner";
 import { HandsFreeStudyModal } from "./components/shell/HandsFreeStudyModal";
@@ -74,13 +74,22 @@ export const App: React.FC = () => {
     }
   };
 
-  const getInitialNight = (): boolean => {
+  const getInitialTheme = (): ThemeMode => {
     try {
       const params = new URLSearchParams(window.location.search);
-      return params.get("night") === "1";
+      const qTheme = params.get("theme");
+      if (qTheme === "light" || qTheme === "dark" || qTheme === "circadian") {
+        return qTheme;
+      }
+      if (params.get("night") === "1") return "circadian";
+      const saved = localStorage.getItem("maitri_theme");
+      if (saved === "light" || saved === "dark" || saved === "circadian") {
+        return saved;
+      }
     } catch {
-      return false;
+      // fallback
     }
+    return "dark";
   };
 
   const [activeTab, setActiveTab] = useState<TabId>(getInitialTab());
@@ -88,9 +97,35 @@ export const App: React.FC = () => {
   const [isStudyOpen, setIsStudyOpen] = useState<boolean>(getInitialStudy());
   const [isVoiceDebugOpen, setIsVoiceDebugOpen] = useState<boolean>(getInitialVoiceDebug());
   const [isBistOpen, setIsBistOpen] = useState<boolean>(getInitialBist());
-  const [isCircadianNight, setIsCircadianNight] = useState<boolean>(getInitialNight());
-  const [voiceDebugState, setVoiceDebugState] = useState<VoiceDebugInfo>(audioService.debugState);
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [voiceDebugState, setVoiceDebugState] = useState<VoiceDebugInfo>(() => ({ ...audioService.debugState }));
   const [isMicCapturing, setIsMicCapturing] = useState<boolean>(false);
+  const isVoiceDebugOpenRef = useRef<boolean>(isVoiceDebugOpen);
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.remove("dark", "theme-light", "night-circadian");
+    if (theme === "light") {
+      root.classList.add("theme-light");
+      root.style.colorScheme = "light";
+    } else if (theme === "circadian") {
+      root.classList.add("dark", "night-circadian");
+      root.style.colorScheme = "dark";
+    } else {
+      root.classList.add("dark");
+      root.style.colorScheme = "dark";
+    }
+    try {
+      localStorage.setItem("maitri_theme", theme);
+    } catch {}
+  }, [theme]);
+
+  useEffect(() => {
+    isVoiceDebugOpenRef.current = isVoiceDebugOpen;
+    if (isVoiceDebugOpen) {
+      setVoiceDebugState({ ...audioService.debugState });
+    }
+  }, [isVoiceDebugOpen]);
 
   // Keep URL hash in sync with activeTab
   useEffect(() => {
@@ -111,8 +146,19 @@ export const App: React.FC = () => {
 
     // Subscribe to audio / voice events
     const unsubAudio = audioService.addEventListener((event) => {
-      setVoiceDebugState({ ...audioService.debugState });
-      setIsMicCapturing(audioService.getIsCapturing());
+      const nextDebug = audioService.debugState;
+      setVoiceDebugState((prev) => {
+        if (
+          !isVoiceDebugOpenRef.current &&
+          prev.is_speaking === nextDebug.is_speaking &&
+          prev.vosk_ready === nextDebug.vosk_ready
+        ) {
+          return prev;
+        }
+        return { ...nextDebug };
+      });
+      const capturing = audioService.getIsCapturing();
+      setIsMicCapturing((prev) => (prev === capturing ? prev : capturing));
 
       // Autonomous Voice Director Action Execution
       if (event.type === "voice_action_dispatched") {
@@ -122,9 +168,27 @@ export const App: React.FC = () => {
             setActiveTab(targetTab);
           }
         } else if (event.action === "circadian_night" || event.action === "night_mode") {
-          setIsCircadianNight(true);
+          setTheme("circadian");
         } else if (event.action === "day_mode") {
-          setIsCircadianNight(false);
+          setTheme("light");
+        } else if (event.action === "set_theme") {
+          const nextTheme = (event as Record<string, unknown>).theme as string;
+          if (nextTheme === "light" || nextTheme === "dark" || nextTheme === "circadian") {
+            setTheme(nextTheme);
+          }
+        } else if (event.action === "open_bist") {
+          setIsBistOpen(true);
+        } else if (event.action === "open_study") {
+          setIsStudyOpen(true);
+        } else if (event.action === "open_voice_debug") {
+          setIsVoiceDebugOpen(true);
+        } else if (event.action === "toggle_mic") {
+          if (audioService.getIsCapturing()) {
+            audioService.stopMicrophoneCapture();
+            setIsMicCapturing(false);
+          } else {
+            audioService.startMicrophoneCapture().then((ok) => setIsMicCapturing(ok));
+          }
         } else if (
           event.action === "watchdog_ack" ||
           event.action === "critical_override_confirmed"
@@ -203,17 +267,13 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div
-      className={`min-h-screen bg-space-950 text-space-100 flex flex-col font-sans transition-colors duration-500 ${
-        isCircadianNight ? "night-circadian" : ""
-      }`}
-    >
+    <div className="min-h-screen bg-space-950 text-space-100 flex flex-col font-sans transition-colors duration-300">
       {/* Shell Header */}
       <Header
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        isCircadianNight={isCircadianNight}
-        onToggleCircadianNight={() => setIsCircadianNight((prev) => !prev)}
+        theme={theme}
+        onSetTheme={setTheme}
         onOpenBist={() => setIsBistOpen(true)}
         alarms={telemetry?.alarms}
         onPauseAlarmAudio={handlePauseAlarmAudio}
