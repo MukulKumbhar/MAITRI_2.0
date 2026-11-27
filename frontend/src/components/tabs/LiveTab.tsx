@@ -1,12 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import { TelemetryPayload, EmotionProbs } from "../../types";
-import { visionPipeline, VisionMetrics } from "../../services/visionPipeline";
+import {
+  visionPipeline,
+  VisionMetrics,
+  VisionStatus,
+} from "../../services/visionPipeline";
 import { telemetrySocketService } from "../../services/telemetrySocket";
-import { audioService } from "../../services/audioSocket";
+import { audioService, AudioCaptureStatus } from "../../services/audioSocket";
 import { postLog, updateSettings } from "../../services/api";
 import { getThemePalette, useActiveTheme } from "../../utils/theme";
 import {
   Camera,
+  CameraOff,
   Mic,
   Sliders,
   Heart,
@@ -28,46 +33,88 @@ interface LiveTabProps {
 }
 
 const METRICS_UI_INTERVAL_MS = 125;
+const SETTINGS_SYNC_DEBOUNCE_MS = 2000;
+
+interface PersistedLiveControls {
+  autoLog: boolean;
+  isDynamicMode: boolean;
+  manualSplit: number;
+  micGain: number;
+  silenceThreshold: number;
+  showMicCalibration: boolean;
+  lastEditAt: number;
+}
+
+const persistedLiveControls: PersistedLiveControls = {
+  autoLog: false,
+  isDynamicMode: true,
+  manualSplit: 60,
+  micGain: 1.0,
+  silenceThreshold: 0.03,
+  showMicCalibration: false,
+  lastEditAt: 0,
+};
+
+export function resetLiveTabControls(): void {
+  persistedLiveControls.autoLog = false;
+  persistedLiveControls.isDynamicMode = true;
+  persistedLiveControls.manualSplit = 60;
+  persistedLiveControls.micGain = 1.0;
+  persistedLiveControls.silenceThreshold = 0.03;
+  persistedLiveControls.showMicCalibration = false;
+  persistedLiveControls.lastEditAt = 0;
+}
 
 export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) => {
   const theme = useActiveTheme();
   const palette = getThemePalette(theme);
   const emotionColors = palette.emotionColors;
-  const paletteRef = useRef(palette);
-  paletteRef.current = palette;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastMetricsCommitRef = useRef<number>(0);
-  const telemetryFaceRef = useRef<{ emotion?: string; confidence?: number }>({});
 
-  useEffect(() => {
-    telemetryFaceRef.current = {
-      emotion: telemetry?.face?.emotion,
-      confidence: telemetry?.face?.confidence,
-    };
-  }, [telemetry?.face?.emotion, telemetry?.face?.confidence]);
-
-  // Stream state
-  const [cameraActive, setCameraActive] = useState<boolean>(false);
-  const [micActive, setMicActive] = useState<boolean>(false);
-  const [pipelineMetrics, setPipelineMetrics] = useState<VisionMetrics>(() => ({ ...visionPipeline.metrics }));
+  // Stream state synced from persistent shell singletons
+  const [visionStatus, setVisionStatus] = useState<VisionStatus>(() =>
+    visionPipeline.getStatus()
+  );
+  const cameraActive = visionStatus.active;
+  const [micActive, setMicActive] = useState<boolean>(() =>
+    audioService.getIsCapturing()
+  );
+  const [audioStatus, setAudioStatus] = useState<AudioCaptureStatus>(() =>
+    audioService.getCaptureStatus()
+  );
+  const [pipelineMetrics, setPipelineMetrics] = useState<VisionMetrics>(() => ({
+    ...visionPipeline.metrics,
+  }));
   const [logSuccess, setLogSuccess] = useState<boolean>(false);
-  const [autoLog, setAutoLog] = useState<boolean>(false);
+  const [autoLog, setAutoLog] = useState<boolean>(persistedLiveControls.autoLog);
 
-  // Fusion mode controls
-  const [isDynamicMode, setIsDynamicMode] = useState<boolean>(true);
-  const [manualSplit, setManualSplit] = useState<number>(60); // 60% face, 40% voice
-  const [showMicCalibration, setShowMicCalibration] = useState<boolean>(false);
-  const [micGain, setMicGain] = useState<number>(1.0);
-  const [silenceThreshold, setSilenceThreshold] = useState<number>(0.03);
+  // Fusion mode controls (persisted across tab switches)
+  const [isDynamicMode, setIsDynamicMode] = useState<boolean>(
+    persistedLiveControls.isDynamicMode
+  );
+  const [manualSplit, setManualSplit] = useState<number>(
+    persistedLiveControls.manualSplit
+  ); // 60% face, 40% voice
+  const [showMicCalibration, setShowMicCalibration] = useState<boolean>(
+    persistedLiveControls.showMicCalibration
+  );
+  const [micGain, setMicGain] = useState<number>(persistedLiveControls.micGain);
+  const [silenceThreshold, setSilenceThreshold] = useState<number>(
+    persistedLiveControls.silenceThreshold
+  );
 
   // Local vitals sliders
-  const [hr, setHr] = useState<number>(75);
-  const [temp, setTemp] = useState<number>(36.6);
-  const [spo2, setSpo2] = useState<number>(98);
+  const [hr, setHr] = useState<number>(telemetry?.vitals?.heart_rate ?? 75);
+  const [temp, setTemp] = useState<number>(telemetry?.vitals?.temperature ?? 36.6);
+  const [spo2, setSpo2] = useState<number>(telemetry?.vitals?.spo2 ?? 98);
 
-  // Sync incoming telemetry vitals if not currently sliding
+  const latestLogContextRef = useRef({ telemetry, hr, temp, spo2 });
+  latestLogContextRef.current = { telemetry, hr, temp, spo2 };
+
+  // Sync incoming telemetry vitals
   useEffect(() => {
     if (telemetry?.vitals) {
       setHr(telemetry.vitals.heart_rate);
@@ -76,119 +123,101 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
     }
   }, [telemetry?.timestamp]);
 
-  // Start webcam
-  const startCamera = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 640, height: 480, frameRate: 30 },
-        audio: false,
-      });
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-        setCameraActive(true);
-        await visionPipeline.init();
-      }
-    } catch (err) {
-      console.warn("Camera start failed:", err);
-    }
-  };
-
-  const stopCamera = () => {
-    if (videoRef.current && videoRef.current.srcObject) {
-      const stream = videoRef.current.srcObject as MediaStream;
-      stream.getTracks().forEach((track) => track.stop());
-      videoRef.current.srcObject = null;
-    }
-    setCameraActive(false);
-  };
-
+  // Sync fusion / calibration settings from telemetry unless recently edited locally
   useEffect(() => {
+    if (!telemetry) return;
+    if (Date.now() - persistedLiveControls.lastEditAt < SETTINGS_SYNC_DEBOUNCE_MS) {
+      return;
+    }
+
+    if (typeof telemetry.fusion?.manual_override === "boolean") {
+      const nextDynamic = !telemetry.fusion.manual_override;
+      persistedLiveControls.isDynamicMode = nextDynamic;
+      setIsDynamicMode(nextDynamic);
+    }
+    if (typeof telemetry.fusion?.manual_face_ratio === "number") {
+      const nextSplit = Math.round(telemetry.fusion.manual_face_ratio * 100);
+      persistedLiveControls.manualSplit = nextSplit;
+      setManualSplit(nextSplit);
+    }
+    if (typeof telemetry.settings?.mic_gain === "number") {
+      persistedLiveControls.micGain = telemetry.settings.mic_gain;
+      setMicGain(telemetry.settings.mic_gain);
+    }
+    if (typeof telemetry.settings?.silence_threshold === "number") {
+      persistedLiveControls.silenceThreshold = telemetry.settings.silence_threshold;
+      setSilenceThreshold(telemetry.settings.silence_threshold);
+    }
+  }, [
+    telemetry?.fusion?.manual_override,
+    telemetry?.fusion?.manual_face_ratio,
+    telemetry?.settings?.mic_gain,
+    telemetry?.settings?.silence_threshold,
+  ]);
+
+  // Attach preview to persistent visionPipeline & subscribe to singleton states
+  // Note: Never calls stopCamera() on unmount — sensors remain 24/7 active across tabs.
+  useEffect(() => {
+    visionPipeline.attachPreview(videoRef.current, canvasRef.current);
+
+    const unsubStatus = visionPipeline.subscribeStatus((status) => {
+      setVisionStatus(status);
+      if (status.active && videoRef.current) {
+        visionPipeline.attachPreview(videoRef.current, canvasRef.current);
+      }
+    });
+
+    const unsubMetrics = visionPipeline.subscribeMetrics((mets) => {
+      const now = Date.now();
+      setPipelineMetrics((prev) => {
+        const discreteChanged =
+          prev.face_detected !== mets.face_detected ||
+          prev.emotion_tag !== mets.emotion_tag ||
+          prev.fatigue_label !== mets.fatigue_label;
+        if (!discreteChanged && now - lastMetricsCommitRef.current < METRICS_UI_INTERVAL_MS) {
+          return prev;
+        }
+        lastMetricsCommitRef.current = now;
+        return { ...mets };
+      });
+    });
+
+    const unsubMicState = audioService.subscribeCaptureState((capturing) => {
+      setMicActive(capturing);
+    });
+
+    const unsubMicStatus = audioService.subscribeCaptureStatus((status) => {
+      setAudioStatus(status);
+    });
+
     return () => {
-      stopCamera();
+      unsubStatus();
+      unsubMetrics();
+      unsubMicState();
+      unsubMicStatus();
+      visionPipeline.detachPreview();
     };
   }, []);
 
-  // Video processing loop gated on cameraActive and visibility
-  useEffect(() => {
-    if (!cameraActive) return;
+  const handleStartCamera = async () => {
+    await visionPipeline.startCamera();
+  };
 
-    let animId: number | null = null;
-    let disposed = false;
+  const handleStopCamera = () => {
+    visionPipeline.stopCamera();
+  };
 
-    const renderLoop = (now: number) => {
-      if (disposed || document.hidden) {
-        animId = null;
-        return;
-      }
-
-      if (videoRef.current && canvasRef.current) {
-        const faceTel = telemetryFaceRef.current;
-        const directEmotion = visionPipeline.metrics.emotion_tag?.toLowerCase();
-        const domEmotion =
-          directEmotion && directEmotion !== "neutral"
-            ? directEmotion
-            : faceTel.emotion || directEmotion || "neutral";
-        const domConf = visionPipeline.metrics.confidence || faceTel.confidence || 0.85;
-        const col = paletteRef.current.emotionColors[domEmotion.toLowerCase()] || "#16a34a";
-
-        const mets = visionPipeline.processVideoFrame(
-          videoRef.current,
-          canvasRef.current,
-          domEmotion,
-          domConf,
-          col
-        );
-
-        setPipelineMetrics((prev) => {
-          const discreteChanged =
-            prev.face_detected !== mets.face_detected ||
-            prev.emotion_tag !== mets.emotion_tag ||
-            prev.fatigue_label !== mets.fatigue_label;
-          if (!discreteChanged && now - lastMetricsCommitRef.current < METRICS_UI_INTERVAL_MS) {
-            return prev;
-          }
-          lastMetricsCommitRef.current = now;
-          return { ...mets };
-        });
-      }
-
-      animId = requestAnimationFrame(renderLoop);
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        if (animId !== null) {
-          cancelAnimationFrame(animId);
-          animId = null;
-        }
-      } else if (!disposed && animId === null) {
-        animId = requestAnimationFrame(renderLoop);
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    if (!document.hidden) {
-      animId = requestAnimationFrame(renderLoop);
-    }
-
-    return () => {
-      disposed = true;
-      if (animId !== null) {
-        cancelAnimationFrame(animId);
-      }
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [cameraActive]);
-
-  // Toggle mic
+  // Toggle mic (supports resuming suspended AudioContext)
   const handleToggleMic = async () => {
-    if (!micActive) {
-      const ok = await audioService.startMicrophoneCapture();
-      setMicActive(ok);
+    const status = audioService.getCaptureStatus();
+    if (status.suspended || status.needsUserGesture) {
+      await audioService.resumeAudioContext();
+      return;
+    }
+    if (!audioService.getIsCapturing()) {
+      await audioService.startMicrophoneCapture();
     } else {
       audioService.stopMicrophoneCapture();
-      setMicActive(false);
     }
   };
 
@@ -200,16 +229,20 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
     telemetrySocketService.sendVitalsUpdate(newHr, newTemp, newSpo2);
   };
 
-  // Settings update
+  // Settings update (persisted across tab navigation)
   const handleFusionModeChange = (dynamic: boolean) => {
+    persistedLiveControls.isDynamicMode = dynamic;
+    persistedLiveControls.lastEditAt = Date.now();
     setIsDynamicMode(dynamic);
     updateSettings({
       manual_override: !dynamic,
-      manual_face_ratio: manualSplit / 100.0,
+      manual_face_ratio: persistedLiveControls.manualSplit / 100.0,
     });
   };
 
   const handleManualSplitChange = (val: number) => {
+    persistedLiveControls.manualSplit = val;
+    persistedLiveControls.lastEditAt = Date.now();
     setManualSplit(val);
     updateSettings({
       manual_override: true,
@@ -218,6 +251,9 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
   };
 
   const handleMicCalibration = (newGain: number, newThresh: number) => {
+    persistedLiveControls.micGain = newGain;
+    persistedLiveControls.silenceThreshold = newThresh;
+    persistedLiveControls.lastEditAt = Date.now();
     setMicGain(newGain);
     setSilenceThreshold(newThresh);
     audioService.sendControl({ type: "set_gain", gain: newGain });
@@ -225,31 +261,42 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
     updateSettings({ mic_gain: newGain, silence_threshold: newThresh });
   };
 
+  const handleAutoLogChange = (checked: boolean) => {
+    persistedLiveControls.autoLog = checked;
+    setAutoLog(checked);
+  };
+
   // Manual Log
   const handleManualLog = async () => {
-    if (!telemetry) return;
+    const {
+      telemetry: latestTelemetry,
+      hr: latestHr,
+      temp: latestTemp,
+      spo2: latestSpo2,
+    } = latestLogContextRef.current;
+    if (!latestTelemetry) return;
     try {
       await postLog({
-        face_emotion: telemetry.face.emotion,
-        fused_emotion: telemetry.fusion.dominant_emotion,
-        voice_state: telemetry.voice.is_speaking ? "speaking" : "silent",
-        heart_rate: hr,
-        temperature: temp,
-        spo2: spo2,
-        blink_rate: telemetry.eye.blink_rate,
-        fatigue_label: telemetry.eye.fatigue_label,
-        stress_score: telemetry.fusion.stress_pct,
-        stress_level: telemetry.fusion.stress_level,
-        alert_triggered: telemetry.alert.header,
-        response_msg: telemetry.alert.body,
-        prob_angry: telemetry.fusion.fused_probs.angry,
-        prob_disgust: telemetry.fusion.fused_probs.disgust,
-        prob_fear: telemetry.fusion.fused_probs.fear,
-        prob_happy: telemetry.fusion.fused_probs.happy,
-        prob_neutral: telemetry.fusion.fused_probs.neutral,
-        prob_sad: telemetry.fusion.fused_probs.sad,
-        prob_surprise: telemetry.fusion.fused_probs.surprise,
-        emotion_probs: telemetry.fusion.fused_probs,
+        face_emotion: latestTelemetry.face.emotion,
+        fused_emotion: latestTelemetry.fusion.dominant_emotion,
+        voice_state: latestTelemetry.voice.is_speaking ? "speaking" : "silent",
+        heart_rate: latestHr,
+        temperature: latestTemp,
+        spo2: latestSpo2,
+        blink_rate: latestTelemetry.eye.blink_rate,
+        fatigue_label: latestTelemetry.eye.fatigue_label,
+        stress_score: latestTelemetry.fusion.stress_pct,
+        stress_level: latestTelemetry.fusion.stress_level,
+        alert_triggered: latestTelemetry.alert.header,
+        response_msg: latestTelemetry.alert.body,
+        prob_angry: latestTelemetry.fusion.fused_probs.angry,
+        prob_disgust: latestTelemetry.fusion.fused_probs.disgust,
+        prob_fear: latestTelemetry.fusion.fused_probs.fear,
+        prob_happy: latestTelemetry.fusion.fused_probs.happy,
+        prob_neutral: latestTelemetry.fusion.fused_probs.neutral,
+        prob_sad: latestTelemetry.fusion.fused_probs.sad,
+        prob_surprise: latestTelemetry.fusion.fused_probs.surprise,
+        emotion_probs: latestTelemetry.fusion.fused_probs,
       });
       setLogSuccess(true);
       setTimeout(() => setLogSuccess(false), 2500);
@@ -258,14 +305,14 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
     }
   };
 
-  // Auto-log cadence effect
+  // Auto-log cadence effect (solely depends on autoLog so 10 Hz telemetry never resets the 6s timer)
   useEffect(() => {
     if (!autoLog) return;
     const interval = setInterval(() => {
-      handleManualLog();
+      void handleManualLog();
     }, 6000);
     return () => clearInterval(interval);
-  }, [autoLog, telemetry, hr, temp, spo2]);
+  }, [autoLog]);
 
   // Derived display values
   const stressPct = telemetry?.fusion?.stress_pct ?? 22.4;
@@ -346,21 +393,37 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
         <div className="bg-space-900 border border-space-700 rounded-xl p-5 shadow-glass-panel flex flex-col justify-between">
           <div>
             {/* L-01: Webcam Feed Subheader */}
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold uppercase tracking-wider text-space-100 flex items-center gap-2">
                 <Camera className="w-4 h-4 text-cyan-400" />
                 📹 Live Astronaut Feed &amp; Face FER
               </h2>
-              {/* L-03: WebRTC / Browser Microphone Toggle Checkbox */}
-              <label className="flex items-center gap-1.5 cursor-pointer text-xs text-space-300">
-                <input
-                  type="checkbox"
-                  checked={micActive}
-                  onChange={handleToggleMic}
-                  className="rounded bg-space-800 border-space-700 text-cyan-500 focus:ring-0 cursor-pointer"
-                />
-                <span>🎙️ Mic Stream</span>
-              </label>
+              <div className="flex items-center gap-3">
+                {cameraActive && (
+                  <button
+                    onClick={handleStopCamera}
+                    data-testid="live-stop-camera-btn"
+                    className="px-2.5 py-1 rounded bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-500/40 text-[11px] font-mono font-bold flex items-center gap-1 transition-all"
+                  >
+                    <CameraOff className="w-3 h-3" />
+                    <span>Stop Camera</span>
+                  </button>
+                )}
+                {/* L-03: WebRTC / Browser Microphone Toggle Checkbox */}
+                <label className="flex items-center gap-1.5 cursor-pointer text-xs text-space-300">
+                  <input
+                    type="checkbox"
+                    checked={micActive}
+                    onChange={handleToggleMic}
+                    className="rounded bg-space-800 border-space-700 text-cyan-500 focus:ring-0 cursor-pointer"
+                  />
+                  <span>
+                    {audioStatus.suspended || audioStatus.needsUserGesture
+                      ? "🎙️ Tap to Resume Mic"
+                      : "🎙️ Mic Stream"}
+                  </span>
+                </label>
+              </div>
             </div>
 
             {/* L-02: Webcam Subtitle Caption */}
@@ -388,12 +451,17 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                   <div className="w-12 h-12 rounded-full bg-space-800 border border-space-700 flex items-center justify-center mx-auto text-space-400">
                     <Camera className="w-6 h-6" />
                   </div>
-                  <p className="text-xs text-space-400">Astronaut camera stream offline</p>
+                  <p className="text-xs text-space-400">
+                    {visionStatus.permissionDenied
+                      ? `Camera permission denied${visionStatus.error ? `: ${visionStatus.error}` : ""}`
+                      : "Astronaut camera stream offline"}
+                  </p>
                   <button
-                    onClick={startCamera}
+                    onClick={handleStartCamera}
+                    data-testid="live-start-camera-btn"
                     className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs uppercase tracking-wider shadow-lg transition-all"
                   >
-                    ▶️ Start Camera Stream
+                    {visionStatus.permissionDenied ? "Retry Camera" : "▶️ Start Camera Stream"}
                   </button>
                 </div>
               )}
@@ -591,7 +659,11 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
 
               {/* L-21: Microphone Calibration Expander Toggle */}
               <button
-                onClick={() => setShowMicCalibration(!showMicCalibration)}
+                onClick={() => {
+                  const next = !showMicCalibration;
+                  persistedLiveControls.showMicCalibration = next;
+                  setShowMicCalibration(next);
+                }}
                 className="text-space-400 hover:text-space-200 p-1 text-xs flex items-center gap-1"
               >
                 <Sliders className="w-3.5 h-3.5" />
@@ -1021,7 +1093,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
             <input
               type="checkbox"
               checked={autoLog}
-              onChange={(e) => setAutoLog(e.target.checked)}
+              onChange={(e) => handleAutoLogChange(e.target.checked)}
               className="rounded bg-space-800 border-space-700 text-cyan-500 focus:ring-0 cursor-pointer"
             />
             <span>🔄 Auto-Log Telemetry to Database (Every 6s)</span>

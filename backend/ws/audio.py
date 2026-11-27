@@ -62,7 +62,7 @@ async def audio_ws(websocket: WebSocket):
                 # JSON control messages from client
                 try:
                     ctrl = json.loads(message["text"])
-                    await _handle_audio_control(ctrl, state, websocket)
+                    await _handle_audio_control(ctrl, state, websocket, voice_svc)
                 except json.JSONDecodeError:
                     pass
 
@@ -83,7 +83,7 @@ async def audio_ws(websocket: WebSocket):
             state.live.voice_rms = 0.0
 
 
-async def _handle_audio_control(ctrl: dict, state, ws: WebSocket) -> None:
+async def _handle_audio_control(ctrl: dict, state, ws: WebSocket, voice_svc=None) -> None:
     """Handle JSON control messages from the audio WebSocket client."""
     msg_type = ctrl.get("type", "")
 
@@ -92,6 +92,22 @@ async def _handle_audio_control(ctrl: dict, state, ws: WebSocket) -> None:
 
     elif msg_type == "set_threshold":
         state.silence_threshold = max(0.005, min(0.080, float(ctrl.get("threshold", 0.03))))
+
+    elif msg_type == "tts_playback_state":
+        playing = bool(ctrl.get("playing", False))
+        try:
+            duration_sec = float(ctrl.get("duration_sec") or 0.0)
+        except (TypeError, ValueError):
+            duration_sec = 0.0
+        text = str(ctrl.get("text") or "")
+        reason = str(ctrl.get("reason") or "")
+        svc = voice_svc if voice_svc is not None else get_voice_service()
+        svc.notify_tts_playback(
+            active=playing,
+            duration_sec=duration_sec,
+            text=text,
+            reason=reason,
+        )
 
     elif msg_type == "ping":
         await ws.send_text(json.dumps({"type": "pong"}))

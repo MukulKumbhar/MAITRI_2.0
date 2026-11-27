@@ -9,7 +9,7 @@ POST /api/psych/init      — initialize the support engine
 
 import asyncio
 import logging
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -24,10 +24,11 @@ router = APIRouter(prefix="/api/psych", tags=["psych"])
 class ChatRequest(BaseModel):
     query: str
     channel: str = "text"
+    history: Optional[List[Dict[str, Any]]] = None
 
 
 class GroundingRequest(BaseModel):
-    crew: str = "Astronaut"
+    crew: str = "buddy"
     stress: float = 0.0
 
 
@@ -67,7 +68,7 @@ async def get_psych_logs(limit: int = 50):
 async def chat(req: ChatRequest):
     """Submit astronaut query to Phi-3 LLM + Piper TTS."""
     state = get_state()
-    result = await psych_service.chat(req.query, req.channel, state)
+    result = await psych_service.chat(req.query, req.channel, state, history=req.history)
     return result
 
 
@@ -84,5 +85,11 @@ async def get_presets():
     state = get_state()
     stress_pct = getattr(state.fusion, "last_stress", 0.0)
     emotion = getattr(state.fusion, "last_emotion", "neutral")
-    presets = psych_service.get_evolved_presets(stress_pct, emotion)
+    mission_phase = getattr(state, "mission_name", "LEO Operations")
+    presets = psych_service.get_evolved_presets(
+        stress_pct,
+        emotion,
+        mission_phase=mission_phase,
+        chat_history=psych_service.get_chat_history(),
+    )
     return {"presets": presets}

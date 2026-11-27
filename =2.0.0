@@ -1,0 +1,8 @@
+Collecting numpy
+  Downloading numpy-2.4.6-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (6.6 kB)
+Collecting pandas
+  Using cached pandas-3.1.1-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl.metadata (16 kB)
+Collecting streamlit>=1.35.0 (from -r requirements.txt (line 21))
+  Using cached streamlit-1.67.0-py3-none-any.whl.metadata (10 kB)
+Collecting opencv-python-headless<5.0.0,>=4.8.0 (from -r requirements.txt (line 22))
+  Downloading opencv_python_headless-4.14.0.94-cp37-abi3-manylinux_2_28_x86_64.whl.metadata (19 kB)

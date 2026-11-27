@@ -18,7 +18,8 @@ import { DemoTab } from "./components/tabs/DemoTab";
 import { SupportTab } from "./components/tabs/SupportTab";
 
 import { telemetrySocketService } from "./services/telemetrySocket";
-import { audioService } from "./services/audioSocket";
+import { audioService, AudioCaptureStatus } from "./services/audioSocket";
+import { visionPipeline, VisionStatus } from "./services/visionPipeline";
 import { acknowledgeWatchdog, pauseAlarmAudio } from "./services/api";
 
 const ALL_TABS: TabId[] = [
@@ -99,7 +100,9 @@ export const App: React.FC = () => {
   const [isBistOpen, setIsBistOpen] = useState<boolean>(getInitialBist());
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [voiceDebugState, setVoiceDebugState] = useState<VoiceDebugInfo>(() => ({ ...audioService.debugState }));
-  const [isMicCapturing, setIsMicCapturing] = useState<boolean>(false);
+  const [isMicCapturing, setIsMicCapturing] = useState<boolean>(() => audioService.getIsCapturing());
+  const [audioStatus, setAudioStatus] = useState<AudioCaptureStatus>(() => audioService.getCaptureStatus());
+  const [visionStatus, setVisionStatus] = useState<VisionStatus>(() => visionPipeline.getStatus());
   const isVoiceDebugOpenRef = useRef<boolean>(isVoiceDebugOpen);
 
   useLayoutEffect(() => {
@@ -134,7 +137,7 @@ export const App: React.FC = () => {
     } catch {}
   }, [activeTab]);
 
-  // Initialize WebSockets on mount
+  // Initialize WebSockets and persistent 24/7 Camera + Microphone pipelines on mount
   useEffect(() => {
     telemetrySocketService.connect();
     audioService.connect();
@@ -143,6 +146,21 @@ export const App: React.FC = () => {
     const unsubTelemetry = telemetrySocketService.subscribe((payload) => {
       setTelemetry(payload);
     });
+
+    // Subscribe to persistent vision & audio capture status
+    const unsubVisionStatus = visionPipeline.subscribeStatus((status) => {
+      setVisionStatus(status);
+    });
+    const unsubCaptureState = audioService.subscribeCaptureState((capturing) => {
+      setIsMicCapturing((prev) => (prev === capturing ? prev : capturing));
+    });
+    const unsubCaptureStatus = audioService.subscribeCaptureStatus((status) => {
+      setAudioStatus(status);
+    });
+
+    // Automatically request permissions and start camera + microphone at cockpit startup
+    void visionPipeline.startCamera();
+    void audioService.startMicrophoneCapture();
 
     // Subscribe to audio / voice events
     const unsubAudio = audioService.addEventListener((event) => {
@@ -183,11 +201,13 @@ export const App: React.FC = () => {
         } else if (event.action === "open_voice_debug") {
           setIsVoiceDebugOpen(true);
         } else if (event.action === "toggle_mic") {
-          if (audioService.getIsCapturing()) {
+          const status = audioService.getCaptureStatus();
+          if (status.suspended || status.needsUserGesture) {
+            void audioService.resumeAudioContext();
+          } else if (audioService.getIsCapturing()) {
             audioService.stopMicrophoneCapture();
-            setIsMicCapturing(false);
           } else {
-            audioService.startMicrophoneCapture().then((ok) => setIsMicCapturing(ok));
+            void audioService.startMicrophoneCapture();
           }
         } else if (
           event.action === "watchdog_ack" ||
@@ -200,6 +220,9 @@ export const App: React.FC = () => {
 
     return () => {
       unsubTelemetry();
+      unsubVisionStatus();
+      unsubCaptureState();
+      unsubCaptureStatus();
       unsubAudio();
     };
   }, []);
@@ -251,13 +274,32 @@ export const App: React.FC = () => {
   };
 
   const handleToggleMic = async () => {
-    if (!isMicCapturing) {
-      const ok = await audioService.startMicrophoneCapture();
-      setIsMicCapturing(ok);
+    const status = audioService.getCaptureStatus();
+    if (status.suspended || status.needsUserGesture) {
+      await audioService.resumeAudioContext();
+      return;
+    }
+    if (!audioService.getIsCapturing()) {
+      await audioService.startMicrophoneCapture();
     } else {
       audioService.stopMicrophoneCapture();
-      setIsMicCapturing(false);
     }
+  };
+
+  const handleResumeAudio = async () => {
+    await audioService.resumeAudioContext();
+  };
+
+  const handleToggleCamera = async () => {
+    if (visionPipeline.getStatus().active) {
+      visionPipeline.stopCamera();
+    } else {
+      await visionPipeline.startCamera();
+    }
+  };
+
+  const handleRetryCamera = async () => {
+    await visionPipeline.startCamera();
   };
 
   const handlePauseAlarmAudio = async () => {
@@ -284,6 +326,15 @@ export const App: React.FC = () => {
         isMicCapturing={isMicCapturing}
         onToggleMic={handleToggleMic}
         auditHash={telemetry?.security?.audit_hash}
+        isCameraActive={visionStatus.active}
+        cameraPermissionDenied={visionStatus.permissionDenied}
+        cameraError={visionStatus.error}
+        onToggleCamera={handleToggleCamera}
+        onRetryCamera={handleRetryCamera}
+        micPermissionDenied={audioStatus.permissionDenied}
+        isAudioSuspended={audioStatus.suspended || audioStatus.needsUserGesture}
+        micError={audioStatus.error}
+        onResumeAudio={handleResumeAudio}
       />
 
       {/* Global Watchdog Banner */}

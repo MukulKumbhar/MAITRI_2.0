@@ -11,17 +11,52 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import threading
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, Union
 
 log = logging.getLogger(__name__)
 
 # ── Default model paths relative to project root ─────────────────────────────
 _HERE = Path(__file__).resolve().parent.parent  # project root
 _MODELS = _HERE / "models"
+
+NEUTRAL_ASTRONAUT_NAME = "buddy"
+_RANK_SURNAME_TOKENS = {
+    "cdr",
+    "commander",
+    "lt",
+    "dr",
+    "capt",
+    "captain",
+    "col",
+    "colonel",
+    "maj",
+    "major",
+    "sgt",
+    "pilot",
+    "cmo",
+    "sharma",
+    "nair",
+    "rao",
+    "astronaut",
+    "crew",
+    "unknown",
+}
+
+
+def _sanitize_astronaut_name(name: Optional[str]) -> str:
+    """Return a clean neutral persona name when input is empty or rank/surname-tagged."""
+    if not name or not str(name).strip():
+        return NEUTRAL_ASTRONAUT_NAME
+    cleaned = str(name).strip()
+    tokens = [tok for tok in re.split(r"[^a-zA-Z0-9]+", cleaned.lower()) if tok]
+    if not tokens or any(tok in _RANK_SURNAME_TOKENS for tok in tokens):
+        return NEUTRAL_ASTRONAUT_NAME
+    return cleaned
 
 
 @dataclass
@@ -227,7 +262,7 @@ class Phase2Manager:
         user_text: str = "",
         emotion: str = "neutral",
         stress_pct: float = 0.0,
-        astronaut_name: str = "Commander",
+        astronaut_name: str = NEUTRAL_ASTRONAUT_NAME,
         mission_phase: str = "Orbital Operations",
         vitals_summary: Optional[str] = None,
         chat_history: Optional[list] = None,
@@ -240,10 +275,10 @@ class Phase2Manager:
             user_text:       What the astronaut said (or pass query='...').
             emotion:         Current dominant emotion label (or pass dominant_emotion='...').
             stress_pct:      Current stress percentage [0–100].
-            astronaut_name:  Crew member title/name (or pass crew_name='...').
+            astronaut_name:  Neutral crew name (or pass crew_name='...'; ranks/surnames sanitized).
             mission_phase:   Active mission profile (or pass mission='...').
             vitals_summary:  Physiological vitals reading if available.
-            chat_history:    List of prior chat messages [{'role': 'user'|'assistant', 'content': '...'}]
+            chat_history:    List of prior chat messages [{'role': 'user'|'assistant', 'content'|'text': '...'}]
             **kwargs:        Extra keywords accepted for seamless backward/forward compatibility.
 
         Returns:
@@ -258,6 +293,7 @@ class Phase2Manager:
             astronaut_name = str(kwargs["crew_name"])
         if "mission" in kwargs:
             mission_phase = str(kwargs["mission"])
+        astronaut_name = _sanitize_astronaut_name(astronaut_name)
         if self._llm is None:
             log.debug("Phase2.generate_response: LLM not loaded — returning ''")
             return ""
@@ -280,7 +316,7 @@ class Phase2Manager:
                 return EXPLICIT_REFUSAL_MESSAGE
             grounding_context, _ = get_curated_grounding_context(user_text)
 
-        vitals_str = f" Physiological vitals: {vitals_summary}." if vitals_summary else ""
+        vitals_str = f" Live physiological & cabin telemetry: {vitals_summary}." if vitals_summary else ""
         system_prompt = (
             f"You are MAITRI, the autonomous onboard AI psychological and clinical support companion "
             f"for crewed spaceflight missions (ISRO Gaganyaan, ISS, and deep-space analogues). "
@@ -288,7 +324,8 @@ class Phase2Manager:
             f"Telemetry state: Detected affect is {str(emotion).upper()} with an estimated "
             f"stress strain index of {stress_pct:.1f}%.{vitals_str}\n"
             f"Clinical Instructions:\n"
-            f"- Address {astronaut_name} respectfully and warmly.\n"
+            f"- Address the crew member warmly and neutrally (e.g., '{astronaut_name}'). Never use military ranks or surnames (no Commander, Cdr., Lt., Dr., or surnames like Sharma).\n"
+            f"- Use the live physiological vitals, cabin environment (CO2/O2), alarms, and fatigue state accurately when answering health questions, and adapt your tone and pacing to their current health state.\n"
             f"- Respond in 2 to 3 concise, supportive, and clinically grounded sentences tailored for spoken voice audio.\n"
             f"- This is an orbital/deep-space astronaut mission. Do NOT refer to commercial airlines, passenger cabins, or flight attendants. You are the spacecraft AI companion speaking directly to {astronaut_name}.\n"
             f"- If stress is elevated (>60%) or acute emotions (fear, panic, exhaustion) are detected, integrate "
@@ -309,8 +346,12 @@ class Phase2Manager:
         if chat_history:
             recent_turns = chat_history[-6:]
             for turn in recent_turns:
+                if not isinstance(turn, dict):
+                    continue
                 role = turn.get("role")
                 content = turn.get("content")
+                if content is None or content == "":
+                    content = turn.get("text")
                 if role in ("user", "assistant") and content:
                     prompt_parts.append(f"<|{role}|>\n{content}<|end|>")
         prompt_parts.append(f"<|user|>\n{user_text}<|end|>\n<|assistant|>\n")
@@ -331,14 +372,15 @@ class Phase2Manager:
 
     def generate_grounding_protocol(
         self,
-        astronaut_name: str = "Commander",
+        astronaut_name: str = NEUTRAL_ASTRONAUT_NAME,
         stress_pct: float = 75.0,
     ) -> str:
         """
         Generate a structured audio-guided 4-7-8 breathing and sensory grounding script.
         """
+        safe_name = _sanitize_astronaut_name(astronaut_name)
         return (
-            f"{astronaut_name}, I am initiating an immediate grounding cycle. "
+            f"Hey {safe_name}, I am initiating an immediate grounding cycle. "
             f"Rest your shoulders back and close your eyes. "
             f"Inhale slowly through your nose for four seconds: one, two, three, four. "
             f"Hold your breath gently for seven seconds: one, two, three, four, five, six, seven. "
@@ -346,7 +388,13 @@ class Phase2Manager:
             f"Your vitals are monitored and secure. You are in full control."
         )
 
-    def speak(self, text: str) -> bytes:
+    def speak(
+        self,
+        text: str,
+        length_scale: Optional[float] = None,
+        noise_scale: Optional[float] = None,
+        noise_w_scale: Optional[float] = None,
+    ) -> bytes:
         """
         Synthesise text with Piper TTS and return raw WAV bytes.
 
@@ -360,7 +408,16 @@ class Phase2Manager:
         try:
             buf = io.BytesIO()
             with wave.open(buf, "wb") as wav_file:
-                self._piper.synthesize_wav(text, wav_file)
+                if any(v is not None for v in (length_scale, noise_scale, noise_w_scale)):
+                    from piper import SynthesisConfig  # noqa: PLC0415
+                    syn_config = SynthesisConfig(
+                        length_scale=length_scale,
+                        noise_scale=noise_scale,
+                        noise_w_scale=noise_w_scale,
+                    )
+                    self._piper.synthesize_wav(text, wav_file, syn_config=syn_config)
+                else:
+                    self._piper.synthesize_wav(text, wav_file)
             return buf.getvalue()
         except Exception as exc:
             log.error("Phase2.speak error: %s", exc)
@@ -387,9 +444,11 @@ def get_evolved_presets(
     last_text = ""
     if chat_history:
         for turn in reversed(chat_history):
-            content = turn.get("content", "")
+            if not isinstance(turn, dict):
+                continue
+            content = turn.get("content") or turn.get("text") or ""
             if content:
-                last_text = (last_text + " " + content.lower()).strip()
+                last_text = (last_text + " " + str(content).lower()).strip()
                 if len(last_text) > 400:
                     break
 

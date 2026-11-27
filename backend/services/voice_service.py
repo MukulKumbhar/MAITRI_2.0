@@ -5,13 +5,18 @@ Streaming Offline Vosk STT, VAD, Fuzzy Intent Parser & Safety Confirmation Gate
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import math
 import os
+import re
 import struct
 import sys
+import threading
 import time
+import wave
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional
 
@@ -49,15 +54,84 @@ def _get_standalone_piper():
     return _standalone_piper
 
 
-def _synthesize_standalone_wav(text: str) -> Optional[bytes]:
+_TTS_COOLDOWN_SEC: float = 0.5
+_TTS_MAX_FALLBACK_SEC: float = 30.0
+_TTS_ECHO_TTL_SEC: float = 20.0
+_ECHO_STOPWORDS = {
+    "a",
+    "an",
+    "the",
+    "is",
+    "are",
+    "was",
+    "to",
+    "for",
+    "of",
+    "in",
+    "on",
+    "and",
+    "or",
+    "you",
+    "your",
+    "i",
+    "am",
+    "it",
+    "this",
+    "that",
+    "please",
+}
+
+
+def _normalize_echo_text(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = re.sub(r"[^\w\s]", " ", str(text).lower())
+    return " ".join(cleaned.split())
+
+
+def compute_wav_duration_sec(wav_bytes: Optional[bytes], fallback_text: str = "") -> float:
+    """
+    Compute duration in seconds from WAV bytes via wave header.
+    Handles non-WAV test fixtures (e.g. b'RIFF_FAKE_WAV') cleanly via fallback_text.
+    """
+    if not wav_bytes:
+        return 0.0
+    if len(wav_bytes) >= 44:
+        try:
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                sr = wf.getframerate()
+                n_frames = wf.getnframes()
+                if sr > 0 and n_frames > 0:
+                    return float(n_frames) / float(sr)
+        except Exception:
+            pass
+    words = len(str(fallback_text).split()) if fallback_text else 0
+    if words > 0:
+        return min(10.0, max(1.0, words * 0.4))
+    return 1.0
+
+
+def _synthesize_standalone_wav(
+    text: str,
+    length_scale: Optional[float] = None,
+    noise_scale: Optional[float] = None,
+    noise_w_scale: Optional[float] = None,
+) -> Optional[bytes]:
     pv = _get_standalone_piper()
     if pv is not None:
         try:
-            import io
-            import wave
             buf = io.BytesIO()
             with wave.open(buf, "wb") as wf:
-                pv.synthesize_wav(text, wf)
+                if any(v is not None for v in (length_scale, noise_scale, noise_w_scale)):
+                    from piper import SynthesisConfig
+                    syn_config = SynthesisConfig(
+                        length_scale=length_scale,
+                        noise_scale=noise_scale,
+                        noise_w_scale=noise_w_scale,
+                    )
+                    pv.synthesize_wav(text, wf, syn_config=syn_config)
+                else:
+                    pv.synthesize_wav(text, wf)
             return buf.getvalue()
         except Exception as exc:
             logger.debug("Standalone Piper synthesis error: %s", exc)
@@ -84,6 +158,11 @@ class VoiceService:
         self._safety_gate = SafetyConfirmationGate(timeout_sec=10.0)
         self._callbacks: List[Callable[..., Coroutine]] = []
         self._last_speech_time: float = 0.0
+        self._tts_lock = threading.RLock()
+        self._tts_playing: bool = False
+        self._tts_cooldown_until: float = 0.0
+        self._tts_auto_expire_at: float = 0.0
+        self._recent_tts_utterances: List[Dict[str, Any]] = []
         self._last_intent_info: Dict[str, Any] = {
             "intent": None,
             "confidence": 0.0,
@@ -132,15 +211,164 @@ class VoiceService:
         """Set or clear a single callback (backward compatibility helper)."""
         self._callbacks = [cb] if cb else []
 
-    def reset_session(self) -> None:
-        """Reset Kaldi recognizer and VAD state on client reconnection."""
-        self._speaking = False
-        self._recent_rms.clear()
-        if self._vosk_ready and self._vosk_rec:
+    def _reset_vosk_locked(self) -> None:
+        """Reset Kaldi recognizer safely while caller holds _tts_lock (or standalone)."""
+        if self._vosk_rec is not None and callable(getattr(self._vosk_rec, "Reset", None)):
             try:
                 self._vosk_rec.Reset()
             except Exception:
                 pass
+
+    def record_tts_utterance(self, text: str) -> None:
+        """Record a TTS utterance for lexical echo suppression without arming the audio gate."""
+        norm_text = _normalize_echo_text(text)
+        if not norm_text:
+            return
+        with self._tts_lock:
+            now = time.monotonic()
+            self._recent_tts_utterances = [
+                entry
+                for entry in self._recent_tts_utterances
+                if (now - entry["ts"]) <= _TTS_ECHO_TTL_SEC
+            ]
+            self._recent_tts_utterances.append({
+                "norm": norm_text,
+                "tokens": norm_text.split(),
+                "ts": now,
+            })
+            if len(self._recent_tts_utterances) > 20:
+                self._recent_tts_utterances = self._recent_tts_utterances[-20:]
+
+    def notify_tts_playback(
+        self,
+        active: bool,
+        duration_sec: float = 0.0,
+        text: str = "",
+        reason: str = "",
+    ) -> None:
+        """
+        Arm or disarm the server-side anti-echo TTS playback gate.
+        Thread-safe via RLock; uses monotonic timestamps for auto-expiry and cooldown.
+        """
+        with self._tts_lock:
+            now = time.monotonic()
+            self._recent_tts_utterances = [
+                entry
+                for entry in self._recent_tts_utterances
+                if (now - entry["ts"]) <= _TTS_ECHO_TTL_SEC
+            ]
+            norm_text = _normalize_echo_text(text)
+            if active:
+                if norm_text:
+                    self._recent_tts_utterances.append({
+                        "norm": norm_text,
+                        "tokens": norm_text.split(),
+                        "ts": now,
+                    })
+                    if len(self._recent_tts_utterances) > 20:
+                        self._recent_tts_utterances = self._recent_tts_utterances[-20:]
+                self._tts_playing = True
+                self._speaking = False
+                self._recent_rms.clear()
+                dur = 0.0
+                try:
+                    dur = float(duration_sec)
+                except (TypeError, ValueError):
+                    dur = 0.0
+                if dur > 0.0:
+                    self._tts_auto_expire_at = now + dur
+                elif self._tts_auto_expire_at <= now:
+                    self._tts_auto_expire_at = now + _TTS_MAX_FALLBACK_SEC
+                self._reset_vosk_locked()
+            else:
+                self._tts_playing = False
+                self._tts_auto_expire_at = 0.0
+                if reason == "autoplay_blocked":
+                    self._tts_cooldown_until = 0.0
+                    if norm_text:
+                        self._recent_tts_utterances = [
+                            entry
+                            for entry in self._recent_tts_utterances
+                            if entry["norm"] != norm_text
+                        ]
+                else:
+                    self._tts_cooldown_until = now + _TTS_COOLDOWN_SEC
+                    self._reset_vosk_locked()
+
+    def is_tts_gate_active(self) -> bool:
+        """Return True while TTS playback or its acoustic tail cooldown is active."""
+        with self._tts_lock:
+            now = time.monotonic()
+            if self._tts_playing and self._tts_auto_expire_at > 0.0 and now >= self._tts_auto_expire_at:
+                self._tts_playing = False
+                self._tts_cooldown_until = max(
+                    self._tts_cooldown_until,
+                    self._tts_auto_expire_at + _TTS_COOLDOWN_SEC,
+                )
+                self._tts_auto_expire_at = 0.0
+                self._reset_vosk_locked()
+            return bool(self._tts_playing or (now < self._tts_cooldown_until))
+
+    def _is_echo_transcript(self, transcript: str, intent: Optional[str] = None) -> bool:
+        """
+        Detect whether an ASR transcript is likely residual acoustic echo from recent TTS output.
+        Protects valid short cockpit commands (e.g. 'confirm override', 'yes', 'stop') unless
+        the transcript is an exact normalized match to a literal recent TTS utterance.
+        """
+        t_norm = _normalize_echo_text(transcript)
+        if not t_norm:
+            return False
+        t_tokens = t_norm.split()
+
+        with self._tts_lock:
+            now = time.monotonic()
+            self._recent_tts_utterances = [
+                entry
+                for entry in self._recent_tts_utterances
+                if (now - entry["ts"]) <= _TTS_ECHO_TTL_SEC
+            ]
+            entries = list(self._recent_tts_utterances)
+
+        if not entries:
+            return False
+
+        t_counter = Counter(t_tokens)
+        for entry in entries:
+            tts_norm = entry["norm"]
+            tts_tokens = entry["tokens"]
+            if not tts_norm:
+                continue
+            # Rule 1: Exact normalized match always suppressed
+            if t_norm == tts_norm:
+                return True
+            # Rule 2: 3+ token transcripts checked for contiguous substring or >=70% multiset overlap
+            if len(t_tokens) >= 3:
+                if t_norm in tts_norm or tts_norm in t_norm:
+                    return True
+                overlap_counter = t_counter & Counter(tts_tokens)
+                overlap_count = sum(overlap_counter.values())
+                non_stop_overlap = sum(
+                    1 for tok in overlap_counter.elements() if tok not in _ECHO_STOPWORDS
+                )
+                if (overlap_count / len(t_tokens)) >= 0.70 and non_stop_overlap >= 2:
+                    return True
+            # Rule 3: 2-token substring suppressed only when not a recognized command intent
+            elif len(t_tokens) == 2 and intent is None:
+                if t_norm in tts_norm:
+                    return True
+
+        return False
+
+    def reset_session(self) -> None:
+        """Reset Kaldi recognizer, VAD, and TTS gate state on client reconnection."""
+        self._speaking = False
+        self._recent_rms.clear()
+        with self._tts_lock:
+            self._tts_playing = False
+            self._tts_cooldown_until = 0.0
+            self._tts_auto_expire_at = 0.0
+            self._recent_tts_utterances.clear()
+            self._reset_vosk_locked()
 
     async def flush(self, state: Any) -> None:
         """Force flush any pending recognizer utterance (e.g. on stream close or silence)."""
@@ -166,6 +394,15 @@ class VoiceService:
         Updates live state voice metrics and feeds the Vosk recognizer.
         """
         if len(pcm_bytes) < 2:
+            return
+
+        if self.is_tts_gate_active():
+            self._speaking = False
+            self._recent_rms.clear()
+            if hasattr(state, "live") and hasattr(state.live, "voice_lock"):
+                with state.live.voice_lock:
+                    state.live.is_speaking = False
+                    state.live.voice_rms = 0.0
             return
 
         t0 = time.perf_counter()
@@ -271,19 +508,18 @@ class VoiceService:
     async def _handle_transcript(
         self, transcript: str, state: Any, is_final: bool, latency_ms: float = 0.0
     ) -> None:
-        """Parse intent from final transcript and execute matching action."""
-        logger.info("🗣️ ASR Final Transcript: '%s'", transcript)
-        await self._emit({
-            "type": "asr_final_transcript",
-            "transcript": transcript,
-            "latency_ms": round(latency_ms, 2),
-        })
-
-        # Parse intent
+        """Parse intent from final transcript, suppress TTS echoes, and execute matching action."""
+        # Parse intent first so echo filter can protect valid short cockpit commands
         parsed = parse_intent(transcript, confidence_threshold=0.55)
         intent = parsed.get("intent")
         confidence = parsed.get("confidence", 0.0)
         pattern = parsed.get("matched_pattern", "")
+
+        if self._is_echo_transcript(transcript, intent=intent):
+            logger.info("🔇 Suppressed TTS echo transcript: '%s'", transcript)
+            return
+
+        logger.info("🗣️ ASR Final Transcript: '%s' (intent=%s)", transcript, intent)
 
         self._last_intent_info = {
             "intent": intent,
@@ -293,6 +529,15 @@ class VoiceService:
             "latency_ms": round(latency_ms, 2),
             "status": "MATCHED" if intent else "NO_MATCH",
         }
+
+        await self._emit({
+            "type": "asr_final_transcript",
+            "transcript": transcript,
+            "intent": intent,
+            "handled_as_command": bool(intent),
+            "confidence": confidence,
+            "latency_ms": round(latency_ms, 2),
+        })
 
         # Check safety gate confirmation
         now = time.time()
@@ -542,11 +787,14 @@ class VoiceService:
                 wav_bytes = await asyncio.to_thread(_synthesize_standalone_wav, text)
 
             if wav_bytes:
+                dur = compute_wav_duration_sec(wav_bytes, fallback_text=text)
+                self.record_tts_utterance(text)
                 b64_wav = base64.b64encode(wav_bytes).decode("ascii")
                 await self._emit({
                     "type": "tts_audio_response",
                     "text": text,
                     "audio_base64": b64_wav,
+                    "duration_sec": round(dur, 3),
                 })
         except Exception as exc:
             logger.debug("TTS feedback synthesis skipped: %s", exc)
