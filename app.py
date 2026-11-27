@@ -15,6 +15,50 @@ cv2.setNumThreads(1)
 import numpy as np
 import pandas as pd
 from typing import Optional
+
+# ── Pytest import guard ──────────────────────────────────────────────────────
+# When imported by pytest (not run via `streamlit run`), replace st with a
+# MagicMock so all module-level widget calls become safe no-ops.
+import sys as _sys
+if "pytest" in _sys.modules or any("pytest" in str(a) for a in _sys.argv):
+    from unittest.mock import MagicMock as _MagicMock
+    _st_mock = _MagicMock()
+    class _AttrDict(dict):
+        def __getattr__(self, key):
+            try:
+                return self[key]
+            except KeyError:
+                raise AttributeError(key)
+        def __setattr__(self, key, value):
+            self[key] = value
+        def __delattr__(self, key):
+            try:
+                del self[key]
+            except KeyError:
+                raise AttributeError(key)
+
+    _st_mock.session_state = _AttrDict()
+    _st_mock.secrets = _AttrDict()
+    # Ensure boolean/guard checks in app code evaluate safely
+    _st_mock.button.return_value = False
+    _st_mock.toggle.return_value = False
+    _st_mock.checkbox.return_value = False
+    _st_mock.radio.side_effect = lambda label, options=(), **kw: options[0] if options else None
+    _st_mock.selectbox.side_effect = lambda label, options=(), **kw: options[0] if options else None
+    _st_mock.text_input.return_value = ""
+    _st_mock.text_area.return_value = ""
+    _st_mock.number_input.return_value = 0
+    _st_mock.slider.return_value = 0
+    _st_mock.audio_input = _MagicMock(return_value=None)
+    _st_mock.stop = lambda: None
+    _st_mock.columns.side_effect = lambda spec, **kw: [_MagicMock() for _ in range(spec if isinstance(spec, int) else len(spec))]
+    _st_mock.tabs.side_effect = lambda tabs, **kw: [_MagicMock() for _ in range(len(tabs))]
+    _st_mock.sidebar = _MagicMock()
+    _st_mock.__path__ = []
+    _sys.modules["streamlit"] = _st_mock
+    _sys.modules["streamlit.components"] = _MagicMock()
+    _sys.modules["streamlit.components.v1"] = _MagicMock()
+# ─────────────────────────────────────────────────────────────────────────────
 import streamlit as st
 
 from modules.mission_core import NativeWatchdog, NativeDTNOutbox, compile_native_dossier
@@ -191,6 +235,17 @@ try:
 
 except ImportError:
     _WEBRTC_OK = False
+    # Stub out WebRTC symbols so module-level code doesn't NameError
+    def webrtc_streamer(*args, **kwargs):  # noqa: E306
+        return None
+
+    class WebRtcMode:  # noqa: E306
+        SENDRECV = "sendrecv"
+
+    class RTCConfiguration:  # noqa: E306
+        """Fallback stub when streamlit-webrtc is not installed."""
+        def __init__(self, config=None):
+            self._config = config or {}
 
 # ── DB init ───────────────────────────────────────────────────────────────
 init_db()
@@ -1184,13 +1239,14 @@ with tab_live:
             async_processing=False,
         )
 
-        _render_dip_status(ctx.state.playing)
+        _ctx_playing = ctx.state.playing if ctx is not None and ctx.state is not None else False
+        _render_dip_status(_ctx_playing)
 
     with col_voice:
         st.subheader("🎙️ Voice Emotion & Acoustic Telemetry")
         st.caption("Quantized Wav2Vec2 ONNX (16 kHz) · Hardware Ballistic VU")
 
-        _render_live_voice_telemetry(ctx.state.playing)
+        _render_live_voice_telemetry(_ctx_playing)
 
         st.markdown("---")
         # Fusion Weighting Control toggle
@@ -1256,7 +1312,7 @@ with tab_live:
     with col_eye:
         st.markdown("**Eye Tracking & Fatigue**")
         st.caption("MediaPipe 478-Landmark Eye Geometry")
-        _render_eye_panel(ctx.state.playing)
+        _render_eye_panel(_ctx_playing)
 
     # ── ROW 3: Live Multimodal Stress Assessment & Psychological Support ──
     st.markdown("---")
@@ -1267,14 +1323,14 @@ with tab_live:
         skin_temp=skin_temp,
         spo2=spo2,
         vitals_strain=vitals.vitals_strain,
-        is_playing=ctx.state.playing,
+        is_playing=_ctx_playing,
     )
 
     # ── Mission Telemetry Logging (Manual & Cadence Auto-Logger) ────────────
     st.markdown("---")
     log_col1, log_col2 = st.columns([1.2, 2.0])
     with log_col1:
-        if st.button("💾 Log Reading to Mission Database", width="stretch"):
+        if st.button("💾 Log Reading to Mission Database", use_container_width=True):
             snap_log = st.session_state.live_state.snapshot()
             latest_f = st.session_state.get("latest_fusion")
             latest_a = st.session_state.get("latest_alert")
@@ -1312,7 +1368,7 @@ with tab_live:
             help="Continuously saves 7-emotion affect distribution and biological vitals into SQLite for hands-free mission logging."
         )
         st.session_state.auto_log_active = auto_log_enabled
-        if auto_log_enabled and ctx.state.playing:
+        if auto_log_enabled and _ctx_playing:
             now_t = time.time()
             if now_t - st.session_state.get("_last_autolog_time", 0) >= 6.0:
                 st.session_state["_last_autolog_time"] = now_t
@@ -1427,7 +1483,7 @@ with tab_logs:
 
         st.markdown("---")
         st.markdown("**Full Telemetry Log**")
-        st.dataframe(log_df, width="stretch", height=380)
+        st.dataframe(log_df, use_container_width=True, height=380)
 
         if "fused_emotion" in log_df.columns:
             st.markdown("**Emotion Distribution**")
@@ -1442,7 +1498,7 @@ with tab_logs:
             if psych_df.empty:
                 st.caption("No psychological dialogues recorded yet. Interactions from Tab 4 will appear here.")
             else:
-                st.dataframe(psych_df, width="stretch", height=240)
+                st.dataframe(psych_df, use_container_width=True, height=240)
         except Exception as e:
             st.caption(f"Psychological session table status: {e}")
 

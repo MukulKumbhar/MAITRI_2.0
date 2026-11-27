@@ -140,7 +140,7 @@ INTENT_PATTERNS: Dict[str, List[str]] = {
     "navigate_medical": [
         "medical", "open medical", "show medical", "go to medical",
         "switch to medical", "medical panel", "clinical", "clinical ai",
-        "clinical view", "open clinical", "checklists", "medical checklists",
+        "clinical view", "checklists", "medical checklists",
         "emergency checklists", "triage", "medical triage", "tab medical",
         "open checklists", "first aid", "medical ai", "clinician",
     ],
@@ -222,7 +222,7 @@ INTENT_PATTERNS: Dict[str, List[str]] = {
     ],
     # ── Legacy aliases kept for backward compat ───────────────────────────────
     "navigate_clinical": [
-        "open clinical legacy", "clinical panel legacy",
+        "open clinical", "open clinical legacy", "clinical panel legacy",
     ],
     "navigate_sleep": [
         "open sleep legacy", "sleep panel legacy",
