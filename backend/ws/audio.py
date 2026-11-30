@@ -56,6 +56,9 @@ async def audio_ws(websocket: WebSocket):
     try:
         while True:
             message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                logger.info("Audio WS disconnected")
+                break
 
             if "bytes" in message and message["bytes"] is not None:
                 # Binary PCM chunk from AudioWorklet

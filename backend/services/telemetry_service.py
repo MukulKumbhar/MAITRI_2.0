@@ -57,7 +57,7 @@ def _build_telemetry_payload(state) -> Dict[str, Any]:
         state.spo2 = sim["spo2"]
         state.manual_respiratory_rate = sim["respiratory_rate"]
         state.manual_rmssd = sim["rmssd"]
-        state.manual_sdnn = sim["sdnn"]
+        state.manual_sdnn = sim.get("sdnn", round(max(18.0, sim["rmssd"] * 1.25), 1))
         state.manual_baevsky_index = sim["baevsky_index"]
         state.cabin_co2 = sim["co2_mmhg"]
         state.cabin_o2 = sim["o2_percent"]

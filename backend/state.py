@@ -130,12 +130,15 @@ class HardwareSensorAdapter:
             rmssd = 45.0 + 4.0 * math.sin(t * 0.1)
             baevsky = 95.0 + 10.0 * math.sin(t * 0.1)
 
+        sdnn = max(18.0, rmssd * 1.25)
+
         return {
             "heart_rate": round(hr, 1),
             "temperature": round(temp, 2),
             "spo2": round(min(100.0, spo2), 1),
             "respiratory_rate": round(rr, 1),
             "rmssd": round(rmssd, 1),
+            "sdnn": round(sdnn, 1),
             "baevsky_index": round(baevsky, 1),
             "co2_mmhg": round(co2, 2),
             "o2_percent": round(o2, 2),

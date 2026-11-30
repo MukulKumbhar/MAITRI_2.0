@@ -166,3 +166,13 @@ class TestZeroStateGating:
         assert res.voice_weight == 0.0
         assert res.eye_weight == 0.0
         assert all(v == 0.0 for v in res.fused_probs.values())
+
+    def test_replay_mode_telemetry_includes_sdnn_without_keyerror(self):
+        state = AppState()
+        state.sensor_adapter.set_mode("replay")
+        for scenario in ("nominal_flight", "co2_retention", "eva_strain", "solar_flare"):
+            state.sensor_adapter.set_scenario(scenario)
+            payload = _build_telemetry_payload(state)
+            assert payload["vitals"]["sdnn"] > 0.0
+            assert payload["vitals"]["rmssd"] > 0.0
+            assert payload["vitals"]["baevsky_index"] > 0.0

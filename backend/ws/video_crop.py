@@ -41,6 +41,9 @@ async def video_crop_ws(websocket: WebSocket):
     try:
         while True:
             message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                logger.info("Video-crop WS disconnected")
+                break
 
             if "bytes" in message and message["bytes"] is not None:
                 jpeg_bytes = message["bytes"]
