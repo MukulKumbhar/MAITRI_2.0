@@ -611,7 +611,13 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
         )}
 
         {currentMode === "manual" && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-mono text-amber-300 px-2.5 py-1 rounded bg-amber-950/40 border border-amber-500/40 font-bold uppercase tracking-wider">
+                MANUAL INPUT — Operator Slider Values (Not Hardware Sensor Stream)
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {/* Heart Rate Slider */}
             <div className="space-y-2">
               <div className="flex justify-between text-xs font-mono">
@@ -671,6 +677,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({ telemetry }) => {
                 className="w-full accent-cyan-500"
               />
             </div>
+          </div>
           </div>
         )}
 

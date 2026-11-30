@@ -19,6 +19,7 @@ export interface VisionStatus {
   active: boolean;
   permissionDenied: boolean;
   error: string | null;
+  loading?: boolean;
 }
 
 export type VisionStatusCallback = (status: VisionStatus) => void;
@@ -59,20 +60,23 @@ export class VisionPipeline {
     active: false,
     permissionDenied: false,
     error: null,
+    loading: false,
   };
+
+  private lastNoFaceSentAt: number = 0;
 
   private statusListeners: Set<VisionStatusCallback> = new Set();
   private metricsListeners: Set<VisionMetricsCallback> = new Set();
 
   public metrics: VisionMetrics = {
-    ear: 0.28,
-    blink_rate: 14.0,
-    fatigue_label: "Normal",
+    ear: 0.0,
+    blink_rate: 0.0,
+    fatigue_label: "STANDBY",
     frame_count: 0,
     face_detected: false,
     box: null,
-    emotion_tag: "NEUTRAL",
-    confidence: 0.85,
+    emotion_tag: "NO_FACE",
+    confidence: 0.0,
   };
 
   private notifyStatus(): void {
@@ -180,6 +184,8 @@ export class VisionPipeline {
     }
 
     this.initPromise = (async () => {
+      this.status = { ...this.status, loading: true };
+      this.notifyStatus();
       try {
         this.initCropSocket();
         const vision = await FilesetResolver.forVisionTasks("/wasm");
@@ -215,6 +221,8 @@ export class VisionPipeline {
           return false;
         }
       } finally {
+        this.status = { ...this.status, loading: false };
+        this.notifyStatus();
         this.initPromise = null;
       }
     })();
@@ -382,7 +390,19 @@ export class VisionPipeline {
       active: false,
       permissionDenied: false,
       error: null,
+      loading: false,
     };
+    this.metrics = {
+      ...this.metrics,
+      ear: 0.0,
+      blink_rate: 0.0,
+      fatigue_label: "STANDBY",
+      face_detected: false,
+      box: null,
+      emotion_tag: "NO_FACE",
+      confidence: 0.0,
+    };
+    this.notifyMetrics();
     this.notifyStatus();
   }
 
@@ -542,8 +562,14 @@ export class VisionPipeline {
             (data.type === "face_inference" || data.type === "face_inference_result") &&
             data.emotion
           ) {
-            this.metrics.emotion_tag = String(data.emotion).toUpperCase();
-            this.metrics.confidence = data.confidence || 0.85;
+            if (data.face_detected === false) {
+              this.metrics.face_detected = false;
+              this.metrics.emotion_tag = "NO_FACE";
+              this.metrics.confidence = 0.0;
+            } else {
+              this.metrics.emotion_tag = String(data.emotion).toUpperCase();
+              this.metrics.confidence = typeof data.confidence === "number" ? data.confidence : 0.0;
+            }
             this.notifyMetrics();
           }
         } catch {}
@@ -735,8 +761,25 @@ export class VisionPipeline {
           this.drawHUD(ctx, canvas, box, emotionColor);
         }
       } else {
+        const wasDetected = this.metrics.face_detected;
         this.metrics.face_detected = false;
+        this.metrics.emotion_tag = "NO_FACE";
+        this.metrics.confidence = 0.0;
+        this.metrics.ear = 0.0;
+        this.metrics.blink_rate = 0.0;
+        this.metrics.fatigue_label = "NO FACE";
         this.metrics.box = null;
+        if (
+          typeof WebSocket !== "undefined" &&
+          this.cropSocket &&
+          this.cropSocket.readyState === WebSocket.OPEN &&
+          (wasDetected || now - this.lastNoFaceSentAt > 200)
+        ) {
+          this.lastNoFaceSentAt = now;
+          try {
+            this.cropSocket.send(JSON.stringify({ type: "no_face" }));
+          } catch {}
+        }
         if (ctx && canvas) {
           this.drawStandbyHUD(ctx, canvas, emotionColor);
         }
@@ -896,9 +939,10 @@ export class VisionPipeline {
     const w = canvas.width;
     const h = canvas.height;
 
-    ctx.fillStyle = color;
+    ctx.fillStyle = "#94a3b8";
     ctx.font = "bold 13px 'JetBrains Mono', monospace";
-    ctx.fillText(`● ${this.metrics.emotion_tag} ${Math.round(this.metrics.confidence * 100)}%`, 14, 22);
+    const label = this.metrics.emotion_tag === "NO_FACE" ? "● NO FACE DETECTED (0%)" : `● ${this.metrics.emotion_tag}`;
+    ctx.fillText(label, 14, 22);
 
     ctx.fillStyle = "#ff6d00";
     ctx.fillText(`FRAME #${this.frameCount}`, w - 120, 22);

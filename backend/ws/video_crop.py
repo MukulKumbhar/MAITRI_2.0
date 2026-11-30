@@ -9,6 +9,7 @@ One-way (mostly):
 
 import json
 import logging
+import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -29,6 +30,8 @@ async def video_crop_ws(websocket: WebSocket):
     await websocket.accept()
     state = get_state()
     logger.info("Video-crop WS connected")
+    with state.live.face_lock:
+        state.live.camera_connected = True
 
     await websocket.send_text(json.dumps({
         "type": "video_crop_ws_ready",
@@ -58,7 +61,12 @@ async def video_crop_ws(websocket: WebSocket):
 
                 if result:
                     # Update shared LiveState with inference results
+                    detected = bool(result.get("face_detected", result.get("model") != "error"))
                     with state.live.face_lock:
+                        state.live.camera_connected = True
+                        state.live.face_active = detected
+                        if detected:
+                            state.live._last_face_at = time.monotonic()
                         state.live.face_emotion = result["emotion"]
                         state.live.emotion_probs = result["probs"]
                         state.live.face_confidence = result["confidence"]
@@ -82,12 +90,11 @@ async def video_crop_ws(websocket: WebSocket):
 
     except WebSocketDisconnect:
         logger.info("Video-crop WS disconnected")
-        # Reset face quality on disconnect (no camera)
-        with state.live.face_lock:
-            state.live.face_quality = 0.0
-            state.live.eye_available = False
     except Exception as exc:
         logger.warning("Video-crop WS error: %s", exc)
+    finally:
+        # Reset face and eye telemetry on disconnect
+        state.live.clear_face(disconnected=True)
 
 
 async def _handle_eye_data(data: dict, state) -> None:
@@ -99,6 +106,9 @@ async def _handle_eye_data(data: dict, state) -> None:
 
     if msg_type == "eye_metrics":
         with state.live.face_lock:
+            state.live.camera_connected = True
+            state.live.face_active = True
+            state.live._last_face_at = time.monotonic()
             if "ear" in data:
                 state.live.ear = float(data["ear"])
             if "blink_rate" in data:
@@ -124,6 +134,9 @@ async def _handle_eye_data(data: dict, state) -> None:
             if "blendshapes" in data and isinstance(data["blendshapes"], dict):
                 state.live.blendshapes = data["blendshapes"]
 
+    elif msg_type == "no_face":
+        state.live.clear_face(disconnected=False)
+
     elif msg_type == "blendshapes":
         with state.live.face_lock:
             state.live.is_smiling = bool(data.get("is_smiling", False))
@@ -132,9 +145,10 @@ async def _handle_eye_data(data: dict, state) -> None:
                 state.live.blendshapes = data["blendshapes"]
 
     elif msg_type == "camera_status":
-        with state.live.face_lock:
-            available = bool(data.get("available", False))
-            state.live.eye_available = available
-            if not available:
-                state.live.face_quality = 0.0
-                state.live.ear = 0.30
+        available = bool(data.get("available", False))
+        if not available:
+            state.live.clear_face(disconnected=True)
+        else:
+            with state.live.face_lock:
+                state.live.camera_connected = True
+                state.live.eye_available = True

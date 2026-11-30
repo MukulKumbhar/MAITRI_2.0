@@ -74,6 +74,10 @@ def _neutral_probs() -> Dict[str, float]:
     }
 
 
+def _zero_probs() -> Dict[str, float]:
+    return {e: 0.0 for e in EMOTIONS}
+
+
 def _uniform() -> Dict[str, float]:
     return {e: 1.0 / len(EMOTIONS) for e in EMOTIONS}
 
@@ -265,12 +269,12 @@ class FusionState:
     Persists EMA state across frames.
     Must be stored as a single object to survive updates cleanly.
     """
-    ema_probs:      Dict[str, float] = field(default_factory=_neutral_probs)
-    w_face:         float = _BASE_FACE_W
+    ema_probs:      Dict[str, float] = field(default_factory=_zero_probs)
+    w_face:         float = 0.0     # Starts at 0 until camera face is detected
     w_voice:        float = 0.0     # Starts at 0 until speech is verified
     w_vitals:       float = _BASE_VITALS_W
-    w_eye:          float = _BASE_EYE_W
-    last_emotion:   str   = "neutral"
+    w_eye:          float = 0.0     # Starts at 0 until camera eye tracking is active
+    last_emotion:   str   = "STANDBY"
     last_stress:    float = 0.0
     initialized:    bool  = False
     frame_count:    int   = 0
@@ -333,6 +337,8 @@ def fuse(
     manual_override: bool = False,
     manual_face_ratio: float = 0.60,
     calibrate_baseline: bool = False,
+    face_active:    Optional[bool] = None,
+    mic_active:     Optional[bool] = None,
 ) -> FusionResult:
     """
     Run one multimodal fusion step. Updates `state` in-place.
@@ -355,7 +361,12 @@ def fuse(
     if not hasattr(state, "baseline") or state.baseline is None:
         state.baseline = PersonalBaseline()
 
-    if calibrate_baseline:
+    has_face = (face_quality > 0.0) if face_active is None else (face_active and face_quality > 0.0)
+    has_voice = is_speaking if mic_active is None else (mic_active and is_speaking)
+    eff_face_quality = face_quality if has_face else 0.0
+    eff_eye_quality = eye_quality if (face_active is not False) else 0.0
+
+    if calibrate_baseline and has_face:
         state.baseline.calibrate_step(
             face_probs=face_probs,
             vitals_strain=vitals_strain,
@@ -363,13 +374,17 @@ def fuse(
         )
 
     # ── 1. Cephalic Fluid Shift Bias Mitigation ───────────────────────────
-    compensated_face_probs = state.baseline.adjust_for_cephalic_fluid_shift(face_probs)
+    compensated_face_probs = (
+        state.baseline.adjust_for_cephalic_fluid_shift(face_probs)
+        if (has_face and face_probs and sum(face_probs.values()) > 0)
+        else None
+    )
 
     # ── 2. Build per-modality probability vectors ─────────────────────────
-    f_probs = _normalise(compensated_face_probs) if compensated_face_probs else _neutral_probs()
+    f_probs = _normalise(compensated_face_probs) if compensated_face_probs else _zero_probs()
     v_probs = _normalise(_vitals_to_probs(vitals_strain))
-    e_probs = _normalise(_eye_to_probs(fatigue_strain))
-    vo_probs = _normalise(voice_probs) if (voice_probs and is_speaking) else _neutral_probs()
+    e_probs = _normalise(_eye_to_probs(fatigue_strain)) if eff_eye_quality > 0.0 else _zero_probs()
+    vo_probs = _normalise(voice_probs) if (voice_probs and has_voice and sum(voice_probs.values()) > 0) else _zero_probs()
 
     # ── 3. Determine target weights ───────────────────────────────────────
     if manual_override:
@@ -377,20 +392,26 @@ def fuse(
         face_ratio = _clamp(manual_face_ratio, 0.0, 1.0)
         voice_ratio = 1.0 - face_ratio
 
-        if not is_speaking:
-            # Safety silence gating: if astronaut is silent, voice weight drops to 0
-            target_w_face  = _BASE_BEHAVIORAL_W
+        if not has_face and not has_voice:
+            target_w_face = 0.0
             target_w_voice = 0.0
+        elif not has_voice:
+            # Safety silence gating: if astronaut is silent, voice weight drops to 0
+            target_w_face  = _BASE_BEHAVIORAL_W if has_face else 0.0
+            target_w_voice = 0.0
+        elif not has_face:
+            target_w_face  = 0.0
+            target_w_voice = _BASE_BEHAVIORAL_W
         else:
             target_w_face  = _BASE_BEHAVIORAL_W * face_ratio
             target_w_voice = _BASE_BEHAVIORAL_W * voice_ratio
 
         target_w_vitals = _BASE_VITALS_W
-        target_w_eye    = _BASE_EYE_W * eye_quality
+        target_w_eye    = _BASE_EYE_W * eff_eye_quality
     else:
         # Automatic Dynamic Quality-Aware Mode
-        q_f = _BASE_FACE_RATIO * face_quality
-        q_v = _BASE_VOICE_RATIO * voice_quality if is_speaking else 0.0
+        q_f = _BASE_FACE_RATIO * eff_face_quality
+        q_v = _BASE_VOICE_RATIO * voice_quality if has_voice else 0.0
         norm_q = q_f + q_v
 
         if norm_q > 0:
@@ -401,21 +422,23 @@ def fuse(
             target_w_face  = 0.0
             target_w_voice = 0.0
 
-        target_w_eye = _BASE_EYE_W * eye_quality
+        target_w_eye = _BASE_EYE_W * eff_eye_quality
         target_w_vitals = _BASE_VITALS_W
 
-    # ── 4. Smooth weights via EMA ─────────────────────────────────────────
-    gate_alpha_voice = 0.35 if not is_speaking else _GATE_ALPHA
+    # ── 4. Smooth weights via EMA (snap immediately when a sensor initializes from 0) ─
+    gate_alpha_face  = 1.0 if (has_face and state.w_face == 0.0 and not state.initialized) else (0.35 if not has_face else _GATE_ALPHA)
+    gate_alpha_voice = 0.35 if not has_voice else _GATE_ALPHA
+    gate_alpha_eye   = 1.0 if (eff_eye_quality > 0.0 and state.w_eye == 0.0 and not state.initialized) else (0.35 if eff_eye_quality <= 0.0 else _GATE_ALPHA)
 
-    state.w_face   = (1 - _GATE_ALPHA) * state.w_face   + _GATE_ALPHA * target_w_face
-    state.w_voice  = (1 - gate_alpha_voice) * state.w_voice  + gate_alpha_voice * target_w_voice
-    state.w_eye    = (1 - _GATE_ALPHA) * state.w_eye    + _GATE_ALPHA * target_w_eye
+    state.w_face   = 0.0 if (face_active is False and not has_face) else (1 - gate_alpha_face) * state.w_face + gate_alpha_face * target_w_face
+    state.w_voice  = 0.0 if (mic_active is False and not has_voice) else (1 - gate_alpha_voice) * state.w_voice + gate_alpha_voice * target_w_voice
+    state.w_eye    = 0.0 if eff_eye_quality <= 0.0 else (1 - gate_alpha_eye) * state.w_eye + gate_alpha_eye * target_w_eye
     state.w_vitals = (1 - _GATE_ALPHA) * state.w_vitals + _GATE_ALPHA * target_w_vitals
 
     # Renormalise so weights sum to exactly 1.0
     total_w = state.w_face + state.w_voice + state.w_vitals + state.w_eye
     if total_w <= 0:
-        w_f, w_vo, w_v, w_e = _BASE_FACE_W, 0.0, _BASE_VITALS_W, _BASE_EYE_W
+        w_f, w_vo, w_v, w_e = 0.0, 0.0, 1.0, 0.0
     else:
         w_f  = state.w_face   / total_w
         w_vo = state.w_voice  / total_w
@@ -442,7 +465,11 @@ def fuse(
     stress_delta = abs(_raw_stress_est - prev_stress_norm)
     ema_alpha = _EMA_ALPHA_FAST if stress_delta >= _EMA_SPIKE_THRESHOLD else _EMA_ALPHA_SLOW
 
-    if not state.initialized:
+    if not has_face and not has_voice and face_active is False and mic_active is False:
+        # Both behavioral modalities explicitly inactive -> STANDBY zero emotion bars
+        state.ema_probs = _zero_probs()
+        state.initialized = False
+    elif not state.initialized or sum(state.ema_probs.values()) <= 1e-6:
         state.ema_probs = _normalise(raw_probs)
         state.initialized = True
     else:
@@ -458,7 +485,7 @@ def fuse(
         + state.ema_probs.get("angry", 0.0) * 1.1
         + state.ema_probs.get("sad", 0.0) * 1.0
         + state.ema_probs.get("disgust", 0.0) * 0.7
-    )
+    ) if (has_face or has_voice or face_active is not False or mic_active is not False) else 0.0
 
     composite_stress = (
         (w_f + w_vo) * neg_score
@@ -474,7 +501,12 @@ def fuse(
     )
     stress_pct = round(_clamp(stress_raw) * 100, 2)
 
-    dominant = max(state.ema_probs, key=state.ema_probs.get)
+    if not has_face and not has_voice and (face_active is False or mic_active is False):
+        dominant = "STANDBY"
+    elif sum(state.ema_probs.values()) <= 1e-6:
+        dominant = "STANDBY"
+    else:
+        dominant = max(state.ema_probs, key=state.ema_probs.get)
     state.last_emotion = dominant
     state.last_stress  = stress_pct
 

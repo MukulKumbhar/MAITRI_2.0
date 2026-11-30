@@ -487,7 +487,12 @@ export const NeuroTab: React.FC<NeuroTabProps> = ({ telemetry }) => {
           </div>
           <div className="p-3 rounded-lg bg-space-850 border border-space-800 text-center">
             <span className="text-[10px] text-space-400 block">MEAN RT</span>
-            <span className="text-base font-bold text-cyan-300">{meanRt} ms</span>
+            <span className="text-base font-bold text-cyan-300">
+              {trialCount > 0 ? `${meanRt} ms` : "—"}
+            </span>
+            {trialCount === 0 && (
+              <span className="text-[9px] text-space-400 block">Run test to see results</span>
+            )}
           </div>
         </div>
       </section>

@@ -30,6 +30,10 @@ export interface FaceTelemetry {
   is_blurry: boolean;
   blur_score: number;
   probs?: EmotionProbs;
+  face_detected?: boolean;
+  camera_active?: boolean;
+  uncertain?: boolean;
+  low_quality?: boolean;
 }
 
 export interface EyeTelemetry {
@@ -48,6 +52,8 @@ export interface VoiceTelemetry {
   rms: number;
   db: number;
   probs: EmotionProbs;
+  mic_active?: boolean;
+  uncertain?: boolean;
 }
 
 export interface VitalsTelemetry {
@@ -92,6 +98,7 @@ export interface FusionTelemetry {
   weights: ExplainableWeights;
   fused_probs: EmotionProbs;
   is_speaking?: boolean;
+  sensors_active?: boolean;
   manual_override?: boolean;
   manual_face_ratio?: number;
   explainable_breakdown?: ExplainableBreakdown;

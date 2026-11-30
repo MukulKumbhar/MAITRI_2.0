@@ -89,16 +89,18 @@ class TestVisionService:
         assert isinstance(status["onnx"], bool)
 
     def test_error_result_format(self):
-        """_error_result returns correctly shaped dict."""
+        """_error_result returns NO_FACE standby dict with all-zero probabilities."""
         from backend.services.vision_service import _error_result
         r = _error_result("test error")
-        assert r["emotion"] == "neutral"
+        assert r["emotion"] == "NO_FACE"
+        assert r["face_detected"] is False
         assert r["confidence"] == 0.0
         assert r["quality"] == 0.0
         assert r["model"] == "error"
         assert "error" in r
         probs = r["probs"]
-        assert abs(sum(probs.values()) - 1.0) < 0.01
+        assert set(probs.keys()) == {"angry", "disgust", "fear", "happy", "neutral", "sad", "surprise"}
+        assert all(v == 0.0 for v in probs.values())
 
 
 class TestVoiceService:

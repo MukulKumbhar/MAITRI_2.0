@@ -113,13 +113,17 @@ class TestEdgeCases(unittest.TestCase):
     def test_process_unified_frame_none_and_empty(self):
         session = EyeSessionState()
         face, eye = process_unified_frame(None, session)
-        self.assertEqual(face.dominant_emotion, "neutral")
-        self.assertEqual(eye.ear, 0.30)
+        self.assertEqual(face.dominant_emotion, "NO_FACE")
+        self.assertTrue(all(v == 0.0 for v in face.emotion_probs.values()))
+        self.assertEqual(face.face_confidence, 0.0)
+        self.assertEqual(face.face_quality, 0.0)
+        self.assertEqual(eye.ear, 0.0)
         self.assertFalse(eye.available)
 
         empty_img = np.zeros((0, 0, 3), dtype=np.uint8)
         face, eye = process_unified_frame(empty_img, session)
-        self.assertEqual(face.dominant_emotion, "neutral")
+        self.assertEqual(face.dominant_emotion, "NO_FACE")
+        self.assertTrue(all(v == 0.0 for v in face.emotion_probs.values()))
 
     def test_vitals_to_probs_boundaries(self):
         # 0.0 strain

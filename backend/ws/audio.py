@@ -33,6 +33,10 @@ async def audio_ws(websocket: WebSocket):
     voice_svc = get_voice_service()
     logger.info("Audio WS connected")
 
+    with state.live.voice_lock:
+        state.live.mic_connected = True
+        state.live.voice_active = True
+
     # Register event callback: voice_service emits events back through this WS
     async def emit_event(event: dict):
         try:
@@ -55,8 +59,12 @@ async def audio_ws(websocket: WebSocket):
 
             if "bytes" in message and message["bytes"] is not None:
                 # Binary PCM chunk from AudioWorklet
+                with state.live.voice_lock:
+                    state.live.mic_connected = True
+                    state.live.voice_active = True
                 pcm_bytes = message["bytes"]
                 await voice_svc.push_audio_chunk(pcm_bytes, state)
+                state.live.decay_voice_if_silent(decay_after_sec=3.0)
 
             elif "text" in message and message["text"]:
                 # JSON control messages from client
@@ -77,10 +85,8 @@ async def audio_ws(websocket: WebSocket):
         except Exception:
             pass
         voice_svc.reset_session()
-        # Reset speaking state on disconnect
-        with state.live.voice_lock:
-            state.live.is_speaking = False
-            state.live.voice_rms = 0.0
+        # Reset voice state completely on disconnect
+        state.live.clear_voice(disconnected=True)
 
 
 async def _handle_audio_control(ctrl: dict, state, ws: WebSocket, voice_svc=None) -> None:
@@ -92,6 +98,15 @@ async def _handle_audio_control(ctrl: dict, state, ws: WebSocket, voice_svc=None
 
     elif msg_type == "set_threshold":
         state.silence_threshold = max(0.005, min(0.080, float(ctrl.get("threshold", 0.03))))
+
+    elif msg_type == "mic_status":
+        active = bool(ctrl.get("active", False))
+        if active:
+            with state.live.voice_lock:
+                state.live.mic_connected = True
+                state.live.voice_active = True
+        else:
+            state.live.clear_voice(disconnected=False)
 
     elif msg_type == "tts_playback_state":
         playing = bool(ctrl.get("playing", False))

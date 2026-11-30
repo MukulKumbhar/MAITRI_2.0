@@ -68,8 +68,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   const neuroScore = Math.max(10, Math.min(100, Math.round((1.0 - fatigueStrain) * 100)));
 
   // 3. Affect: nominal when stress is low
-  const stressPct = telemetry?.fusion?.stress_pct ?? 18;
-  const affectScore = Math.max(10, Math.min(100, Math.round(100 - stressPct)));
+  const stressPct: number | null = telemetry?.fusion?.stress_pct ?? null;
+  const affectScore =
+    stressPct !== null
+      ? Math.max(10, Math.min(100, Math.round(100 - stressPct)))
+      : 0;
 
   // 4. Cabin: nominal when CO2 < 4.0 mmHg and Law 2014 hazard is nominal
   const co2 = telemetry?.cabin?.co2_mmhg ?? 3.0;
@@ -112,7 +115,12 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   // ── Baseline and Explainable Rationale ──────────────────────────────────────
   const fusion = telemetry?.fusion;
   const explain = fusion?.explainable_breakdown;
-  const weights = fusion?.weights || { face: 0.35, voice: 0.25, vitals: 0.25, eye: 0.15 };
+  const weights = fusion?.weights || { face: 0.0, voice: 0.0, vitals: 0.0, eye: 0.0 };
+  const faceDetected = Boolean(
+    telemetry?.face?.face_detected ??
+      (telemetry?.face?.quality !== undefined && telemetry.face.quality > 0)
+  );
+  const micActive = Boolean(telemetry?.voice?.mic_active ?? telemetry?.voice?.is_speaking);
 
   return (
     <div className="space-y-6">
@@ -213,13 +221,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-bold font-mono text-space-100">
-              {telemetry?.vitals?.heart_rate ?? 75}
+              {telemetry?.vitals?.heart_rate ?? "—"}
             </span>
             <span className="text-xs text-space-400">BPM</span>
           </div>
           <div className="mt-1 flex items-center justify-between text-xs text-space-400">
-            <span>rMSSD: <strong className="text-space-200">{telemetry?.vitals?.rmssd ?? 42} ms</strong></span>
-            <span>SpO2: <strong className="text-space-200">{telemetry?.vitals?.spo2 ?? 98}%</strong></span>
+            <span>rMSSD: <strong className="text-space-200">{telemetry?.vitals?.rmssd !== undefined ? `${telemetry.vitals.rmssd} ms` : "—"}</strong></span>
+            <span>SpO2: <strong className="text-space-200">{telemetry?.vitals?.spo2 !== undefined ? `${telemetry.vitals.spo2}%` : "—"}</strong></span>
           </div>
         </div>
 
@@ -236,12 +244,24 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-bold font-mono text-space-100">
-              {telemetry?.eye?.fatigue_label || "ALERT"}
+              {telemetry?.eye?.fatigue_label || "STANDBY"}
             </span>
           </div>
           <div className="mt-1 flex items-center justify-between text-xs text-space-400">
-            <span>EAR: <strong className="text-space-200">{telemetry?.eye?.ear ?? 0.28}</strong></span>
-            <span>Blink: <strong className="text-space-200">{telemetry?.eye?.blink_rate ?? 16}/m</strong></span>
+            <span>
+              EAR:{" "}
+              <strong className="text-space-200">
+                {faceDetected && telemetry?.eye?.ear ? telemetry.eye.ear.toFixed(3) : "—"}
+              </strong>
+            </span>
+            <span>
+              Blink:{" "}
+              <strong className="text-space-200">
+                {faceDetected && telemetry?.eye?.blink_rate !== undefined
+                  ? `${telemetry.eye.blink_rate}/m`
+                  : "—"}
+              </strong>
+            </span>
           </div>
         </div>
 
@@ -451,10 +471,16 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   <div className="z-10 text-center font-mono">
                     <span className="text-[10px] text-space-400 uppercase block">Affect</span>
                     <span className="text-sm font-bold text-cyan-300 uppercase">
-                      {telemetry?.face?.emotion || "NEUTRAL"}
+                      {faceDetected
+                        ? telemetry?.face?.emotion || "DETECTING"
+                        : telemetry?.face?.camera_active
+                        ? "NO FACE"
+                        : "STANDBY"}
                     </span>
                     <span className="text-[10px] text-emerald-400 block font-semibold">
-                      {(telemetry?.face?.confidence ? telemetry.face.confidence * 100 : 88).toFixed(0)}% CONF
+                      {faceDetected && telemetry?.face?.confidence !== undefined
+                        ? `${(telemetry.face.confidence * 100).toFixed(0)}% CONF`
+                        : "NO SIGNAL"}
                     </span>
                   </div>
                 </div>
@@ -468,9 +494,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     Eye Aspect Ratio (EAR):
                   </span>
                   <span className="text-space-100 font-bold">
-                    {telemetry?.eye?.ear?.toFixed(3) ?? "0.285"}
+                    {faceDetected && telemetry?.eye?.ear ? telemetry.eye.ear.toFixed(3) : "—"}
                     <span className="text-space-400 text-[10px] ml-1 font-normal">
-                      (Blink: {telemetry?.eye?.blink_rate ?? 16}/min)
+                      {faceDetected && telemetry?.eye?.blink_rate !== undefined
+                        ? `(Blink: ${telemetry.eye.blink_rate}/min)`
+                        : "(Camera Standby)"}
                     </span>
                   </span>
                 </div>
@@ -481,9 +509,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                     Acoustic Voice Energy:
                   </span>
                   <span className="text-space-100 font-bold">
-                    {telemetry?.voice?.db ?? -45} dB
+                    {!micActive || (telemetry?.voice?.db ?? -90) <= -89
+                      ? "-∞ dB"
+                      : `${telemetry!.voice.db} dB`}
                     <span className="text-space-400 text-[10px] ml-1 font-normal">
-                      ({telemetry?.voice?.is_speaking ? "Speaking" : "Silent"})
+                      ({!micActive ? "Mic Offline" : telemetry?.voice?.is_speaking ? "Speaking" : "Silent"})
                     </span>
                   </span>
                 </div>
@@ -521,16 +551,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </div>
               <span
                 className={`px-3 py-1 rounded-lg text-xs font-mono font-bold border ${
-                  stressPct > 75
+                  (stressPct ?? 0) > 75
                     ? "bg-red-500/20 text-red-300 border-red-500/50 animate-pulse motion-reduce:animate-none"
-                    : stressPct > 55
+                    : (stressPct ?? 0) > 55
                     ? "bg-orange-500/20 text-orange-300 border-orange-500/50"
-                    : stressPct > 35
+                    : (stressPct ?? 0) > 35
                     ? "bg-amber-500/20 text-amber-300 border-amber-500/50"
                     : "bg-emerald-500/20 text-emerald-300 border-emerald-500/50"
                 }`}
               >
-                {telemetry?.fusion?.stress_level || "NOMINAL"} ({stressPct.toFixed(1)}%)
+                {telemetry?.fusion?.stress_level || "STANDBY"} (
+                {stressPct !== null ? `${stressPct.toFixed(1)}%` : "—"})
               </span>
             </div>
 
@@ -538,15 +569,15 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             <div className="w-full bg-space-800 h-3.5 rounded-full overflow-hidden p-0.5 border border-space-700">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${
-                  stressPct > 75
+                  (stressPct ?? 0) > 75
                     ? "bg-gradient-to-r from-red-600 to-red-400"
-                    : stressPct > 55
+                    : (stressPct ?? 0) > 55
                     ? "bg-gradient-to-r from-amber-600 to-orange-500"
-                    : stressPct > 35
+                    : (stressPct ?? 0) > 35
                     ? "bg-gradient-to-r from-yellow-600 to-amber-400"
                     : "bg-gradient-to-r from-emerald-600 to-emerald-400"
                 }`}
-                style={{ width: `${Math.max(2, Math.min(100, stressPct))}%` }}
+                style={{ width: `${stressPct !== null ? Math.max(2, Math.min(100, stressPct)) : 0}%` }}
               />
             </div>
 
@@ -618,7 +649,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               Baseline Z-Score Delta
             </div>
             <div className="text-base font-bold text-space-200 font-mono">
-              Z = {explain?.baseline_z_score?.toFixed(2) ?? "+0.32"} σ
+              {typeof explain?.baseline?.z_scores?.vitals_strain === "number"
+                ? `Z = ${explain.baseline.z_scores.vitals_strain.toFixed(2)} σ`
+                : typeof explain?.baseline_z_score === "number"
+                ? `Z = ${explain.baseline_z_score.toFixed(2)} σ`
+                : "Z = — σ"}
             </div>
             <p className="text-space-400 text-[11px]">
               Standardized shift relative to astronaut's pre-mission resting normative baseline.
@@ -631,8 +666,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               Automated Clinical Rationale
             </div>
             <div className="text-space-200 text-xs leading-relaxed">
-              {explain?.rationale ||
-                "Vitals within nominal operational limits. Autonomic sympathetic balance stable. No acute cognitive fatigue detected."}
+              {Array.isArray(explain?.clinical_rationales) && explain.clinical_rationales.length > 0
+                ? explain.clinical_rationales[0]
+                : explain?.rationale ||
+                  "Awaiting telemetry stream for automated clinical rationale."}
             </div>
           </div>
         </div>

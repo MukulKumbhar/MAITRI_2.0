@@ -5,9 +5,18 @@ to the Streamlit main thread.
 """
 
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 import numpy as np
+
+
+def _zero_emotion_probs() -> Dict[str, float]:
+    """Return an all-zero 7-class emotion probability map for standby/no-signal states."""
+    return {
+        "angry": 0.0, "disgust": 0.0, "fear": 0.0,
+        "happy": 0.0, "neutral": 0.0, "sad": 0.0, "surprise": 0.0,
+    }
 
 
 @dataclass
@@ -25,25 +34,25 @@ class LiveState:
         self.lock = self.face_lock
 
     # Face
-    face_emotion:    str                    = "neutral"
-    emotion_probs:   Dict[str, float]       = field(default_factory=lambda: {
-        "angry": 0.0, "disgust": 0.0, "fear": 0.0,
-        "happy": 0.0, "neutral": 1.0, "sad": 0.0, "surprise": 0.0
-    })
+    face_emotion:    str                    = "STANDBY"
+    emotion_probs:   Dict[str, float]       = field(default_factory=_zero_emotion_probs)
     face_confidence: float                  = 0.0
     face_quality:    float                  = 0.0
     face_error:      Optional[str]          = None
+    face_active:     bool                   = False
+    camera_connected: bool                  = False
+    _last_face_at:   float                  = 0.0
 
     # Eye
-    ear:             float                  = 0.30
+    ear:             float                  = 0.0
     blink_rate:      float                  = 0.0
-    fatigue_label:   str                    = "Normal"
+    fatigue_label:   str                    = "STANDBY"
     fatigue_strain:  float                  = 0.0
     eye_quality:     float                  = 0.0
-    eye_available:   bool                   = True
+    eye_available:   bool                   = False
 
     # DIP & Video Quality Telemetry
-    blur_score:      float                  = 100.0
+    blur_score:      float                  = 0.0
     is_blurry:       bool                   = False
     dip_active:      bool                   = True
 
@@ -51,16 +60,16 @@ class LiveState:
     face_box:        Optional[Dict[str, int]] = None
 
     # Voice
-    voice_emotion:   str                    = "neutral"
-    voice_probs:     Dict[str, float]       = field(default_factory=lambda: {
-        "angry": 0.0, "disgust": 0.0, "fear": 0.0,
-        "happy": 0.0, "neutral": 1.0, "sad": 0.0, "surprise": 0.0
-    })
+    voice_emotion:   str                    = "STANDBY"
+    voice_probs:     Dict[str, float]       = field(default_factory=_zero_emotion_probs)
     voice_confidence: float                 = 0.0
     voice_quality:   float                  = 0.0
     is_speaking:     bool                   = False
     voice_available: bool                   = False
     voice_rms:       float                  = 0.0
+    voice_active:    bool                   = False
+    mic_connected:   bool                   = False
+    _last_spoke_at:  float                  = 0.0
 
     # Frame counter (for throttling heavy models)
     frame_count:     int                    = 0
@@ -76,6 +85,8 @@ class LiveState:
                     "face_confidence":  self.face_confidence,
                     "face_quality":     self.face_quality,
                     "face_error":       self.face_error,
+                    "face_active":      self.face_active,
+                    "camera_connected": self.camera_connected,
                     "ear":              self.ear,
                     "blink_rate":       self.blink_rate,
                     "fatigue_label":    self.fatigue_label,
@@ -103,6 +114,8 @@ class LiveState:
                 "face_confidence":  self.face_confidence,
                 "face_quality":     self.face_quality,
                 "face_error":       self.face_error,
+                "face_active":      self.face_active,
+                "camera_connected": self.camera_connected,
                 "ear":              self.ear,
                 "blink_rate":       self.blink_rate,
                 "fatigue_label":    self.fatigue_label,
@@ -127,7 +140,54 @@ class LiveState:
                 "is_speaking":      self.is_speaking,
                 "voice_available":  self.voice_available,
                 "voice_rms":        self.voice_rms,
+                "voice_active":     self.voice_active,
+                "mic_connected":    self.mic_connected,
             }
+
+    def decay_voice_if_silent(self, decay_after_sec: float = 3.0) -> None:
+        """Reset voice emotion probabilities to zero after sustained silence."""
+        now = time.monotonic()
+        with self.voice_lock:
+            if self.is_speaking:
+                self._last_spoke_at = now
+                return
+            if self._last_spoke_at == 0.0 or (now - self._last_spoke_at) >= decay_after_sec:
+                self.voice_probs = _zero_emotion_probs()
+                self.voice_emotion = "STANDBY"
+                self.voice_confidence = 0.0
+                self.voice_quality = 0.0
+
+    def clear_voice(self, disconnected: bool = False) -> None:
+        """Immediately reset voice affect telemetry to standby/zeros."""
+        with self.voice_lock:
+            self.is_speaking = False
+            self.voice_rms = 0.0
+            self.voice_emotion = "STANDBY"
+            self.voice_probs = _zero_emotion_probs()
+            self.voice_confidence = 0.0
+            self.voice_quality = 0.0
+            self.voice_active = False
+            if disconnected:
+                self.mic_connected = False
+                self.voice_available = False
+
+    def clear_face(self, disconnected: bool = False) -> None:
+        """Immediately clear face affect telemetry when no face or camera is off."""
+        with self.face_lock:
+            self.face_active = False
+            self.face_emotion = "STANDBY" if disconnected else "NO_FACE"
+            self.emotion_probs = _zero_emotion_probs()
+            self.face_confidence = 0.0
+            self.face_quality = 0.0
+            self.face_box = None
+            self.eye_available = False
+            self.ear = 0.0
+            self.blink_rate = 0.0
+            self.fatigue_strain = 0.0
+            self.fatigue_label = "STANDBY" if disconnected else "NO FACE"
+            if disconnected:
+                self.camera_connected = False
+                self.blur_score = 0.0
 
     def snapshot(self) -> dict:
         """Return a plain dict copy of all telemetry — safe to read from main thread."""

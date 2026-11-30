@@ -215,7 +215,8 @@ class TestVoiceAndFusion(unittest.TestCase):
         self.assertIn("voice_emotion", snap)
         self.assertIn("is_speaking", snap)
         self.assertIn("voice_quality", snap)
-        self.assertEqual(snap["voice_emotion"], "neutral")
+        self.assertEqual(snap["voice_emotion"], "STANDBY")
+        self.assertTrue(all(v == 0.0 for v in snap["voice_probs"].values()))
 
     def test_09_vad_hangover_hysteresis(self):
         """Verify 450ms VAD hangover prevents inter-syllabic pauses from wiping emotion."""

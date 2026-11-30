@@ -35,6 +35,16 @@ interface LiveTabProps {
 const METRICS_UI_INTERVAL_MS = 125;
 const SETTINGS_SYNC_DEBOUNCE_MS = 2000;
 
+const ZERO_PROBS: EmotionProbs = {
+  angry: 0.0,
+  disgust: 0.0,
+  fear: 0.0,
+  happy: 0.0,
+  neutral: 0.0,
+  sad: 0.0,
+  surprise: 0.0,
+};
+
 interface PersistedLiveControls {
   autoLog: boolean;
   isDynamicMode: boolean;
@@ -314,55 +324,61 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
     return () => clearInterval(interval);
   }, [autoLog]);
 
-  // Derived display values
-  const stressPct = telemetry?.fusion?.stress_pct ?? 22.4;
-  const stressLevel = telemetry?.fusion?.stress_level ?? "NOMINAL";
-  const dominantEmotion = telemetry?.fusion?.dominant_emotion ?? "neutral";
+  // Derived display values — honest standby/zeros when sensors inactive
+  const stressPct = telemetry?.fusion?.stress_pct ?? null;
+  const stressLevel = telemetry?.fusion?.stress_level ?? "STANDBY";
+  const dominantEmotion = telemetry?.fusion?.dominant_emotion ?? "STANDBY";
+  const sensorsActiveInFusion = telemetry?.fusion?.sensors_active ?? false;
   const alertInfo = telemetry?.alert ?? {
     level: "NOMINAL",
-    icon: "✅",
-    color: "#2ecc71",
-    header: "All Systems Nominal",
-    body: "Vitals and emotional state are within optimal parameters.",
-    technique: "Box Breathing: 4s Inhale, 4s Hold, 4s Exhale, 4s Hold.",
+    icon: "⏳",
+    color: "#64748b",
+    header: "Awaiting Telemetry",
+    body: "Connecting to live telemetry stream.",
+    technique: null,
   };
 
-  const fusedProbs: EmotionProbs = telemetry?.fusion?.fused_probs ?? {
-    angry: 0.02,
-    disgust: 0.01,
-    fear: 0.02,
-    happy: 0.74,
-    neutral: 0.15,
-    sad: 0.03,
-    surprise: 0.03,
-  };
+  const fusedProbs: EmotionProbs = telemetry?.fusion?.fused_probs ?? ZERO_PROBS;
 
-  const voiceProbs: EmotionProbs = telemetry?.voice?.probs ?? {
-    angry: 0.02,
-    disgust: 0.01,
-    fear: 0.03,
-    happy: 0.05,
-    neutral: 0.82,
-    sad: 0.04,
-    surprise: 0.03,
-  };
+  const effectiveMicActive = micActive && (telemetry?.voice?.mic_active ?? true);
+  const voiceHasPrediction =
+    effectiveMicActive &&
+    Boolean(
+      telemetry?.voice?.probs &&
+        (telemetry?.voice?.is_speaking ||
+          (telemetry?.voice?.emotion && telemetry.voice.emotion !== "STANDBY"))
+    );
+  const voiceProbs: EmotionProbs = voiceHasPrediction
+    ? telemetry!.voice.probs
+    : ZERO_PROBS;
 
-  const faceProbs: EmotionProbs = telemetry?.face?.probs ?? {
-    angry: 0.02,
-    disgust: 0.01,
-    fear: 0.02,
-    happy: 0.15,
-    neutral: 0.74,
-    sad: 0.03,
-    surprise: 0.03,
-  };
+  const faceDetected = cameraActive
+    ? pipelineMetrics.face_detected && telemetry?.face?.face_detected !== false
+    : Boolean(telemetry?.face?.face_detected);
+  const faceProbs: EmotionProbs =
+    faceDetected && telemetry?.face?.probs ? telemetry.face.probs : ZERO_PROBS;
+  const faceLowQuality = Boolean(faceDetected && telemetry?.face?.low_quality);
+  const faceUncertain = Boolean(faceDetected && telemetry?.face?.uncertain);
 
-  const liveFaceEmotion = pipelineMetrics.emotion_tag || telemetry?.face?.emotion || "neutral";
-  const liveFaceConf = pipelineMetrics.confidence || telemetry?.face?.confidence || 0.85;
+  const liveFaceEmotion = !cameraActive
+    ? "CAMERA OFFLINE"
+    : !faceDetected
+    ? "NO FACE DETECTED"
+    : faceLowQuality
+    ? "LOW QUALITY"
+    : faceUncertain
+    ? "UNCERTAIN"
+    : pipelineMetrics.emotion_tag || telemetry?.face?.emotion || "DETECTING…";
+  const liveFaceConf = faceDetected
+    ? pipelineMetrics.confidence || telemetry?.face?.confidence || 0.0
+    : 0.0;
 
-  const voiceDb = telemetry?.voice?.db ?? -48.2;
+  const voiceDb = effectiveMicActive ? (telemetry?.voice?.db ?? -90.0) : -90.0;
   const clampedDb = Math.max(-60, Math.min(0, voiceDb));
-  const vuPct = Math.round(((clampedDb + 60) / 60) * 100);
+  const vuPct =
+    effectiveMicActive && voiceDb > -89.0
+      ? Math.round(((clampedDb + 60) / 60) * 100)
+      : 0;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12 font-sans">
@@ -446,6 +462,19 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                 className="absolute inset-0 w-full h-full pointer-events-none"
               />
 
+              {cameraActive && visionStatus.loading && (
+                <div className="absolute top-3 left-3 z-20 px-2.5 py-1 rounded bg-space-900/90 border border-cyan-500/40 text-cyan-300 text-[11px] font-mono flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
+                  <span>Loading face model…</span>
+                </div>
+              )}
+
+              {cameraActive && !visionStatus.loading && !faceDetected && (
+                <div className="absolute bottom-3 left-3 right-3 z-20 px-3 py-1.5 rounded bg-amber-950/85 border border-amber-500/50 text-amber-200 text-[11px] font-mono text-center">
+                  NO FACE DETECTED — Face Emotion Gated to 0%
+                </div>
+              )}
+
               {!cameraActive && (
                 <div className="text-center p-6 space-y-3 z-10">
                   <div className="w-12 h-12 rounded-full bg-space-800 border border-space-700 flex items-center justify-center mx-auto text-space-400">
@@ -454,7 +483,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                   <p className="text-xs text-space-400">
                     {visionStatus.permissionDenied
                       ? `Camera permission denied${visionStatus.error ? `: ${visionStatus.error}` : ""}`
-                      : "Astronaut camera stream offline"}
+                      : "Astronaut camera stream offline — Face Affect Standby (0%)"}
                   </p>
                   <button
                     onClick={handleStartCamera}
@@ -471,13 +500,20 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
           {/* L-11: DIP Image Clarity Status Card */}
           <div className="mt-3 p-2.5 rounded bg-space-850 border border-space-800 flex items-center justify-between text-xs font-mono">
             <span className="text-space-400">DIP Optical Clarity:</span>
-            {telemetry?.face?.is_blurry ? (
+            {!cameraActive ? (
+              <span className="text-space-400 font-bold">CAMERA OFFLINE (—)</span>
+            ) : !faceDetected ? (
+              <span className="text-amber-400 font-bold flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5" /> NO FACE DETECTED
+              </span>
+            ) : telemetry?.face?.is_blurry ? (
               <span className="text-amber-400 font-bold flex items-center gap-1">
                 <AlertTriangle className="w-3.5 h-3.5" /> ⚠️ Motion Blur (Fusion Gated)
               </span>
             ) : (
               <span className="text-emerald-400 font-bold flex items-center gap-1">
-                <CheckCircle className="w-3.5 h-3.5" /> ✅ Sharp (Score: {telemetry?.face?.blur_score?.toFixed(1) || "124.0"})
+                <CheckCircle className="w-3.5 h-3.5" /> ✅ Sharp (Score:{" "}
+                {telemetry?.face?.blur_score ? telemetry.face.blur_score.toFixed(1) : "—"})
               </span>
             )}
           </div>
@@ -492,19 +528,27 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                 <span className="text-base font-bold text-space-100 uppercase tracking-wide flex items-center gap-2">
                   <span
                     className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: emotionColors[liveFaceEmotion.toLowerCase()] || "#16a34a" }}
+                    style={{
+                      backgroundColor: faceDetected
+                        ? emotionColors[liveFaceEmotion.toLowerCase()] || "#f59e0b"
+                        : "#64748b",
+                    }}
                   />
-                  {liveFaceEmotion} ({Math.round(liveFaceConf * 100)}%)
+                  {faceDetected
+                    ? `${liveFaceEmotion} (${Math.round(liveFaceConf * 100)}%)`
+                    : liveFaceEmotion}
                 </span>
               </div>
               <span
                 className={`font-mono text-xs px-2.5 py-1 rounded font-bold uppercase tracking-wider ${
-                  cameraActive
+                  cameraActive && faceDetected
                     ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                    : cameraActive
+                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
                     : "bg-space-800 text-space-400 border border-space-700"
                 }`}
               >
-                {cameraActive ? "ACTIVE" : "AWAITING CAMERA"}
+                {cameraActive ? (faceDetected ? "ACTIVE" : "NO FACE") : "AWAITING CAMERA"}
               </span>
             </div>
 
@@ -512,13 +556,13 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
             <div className="space-y-1.5 font-mono text-[11px] pt-1">
               {(["angry", "disgust", "fear", "happy", "neutral", "sad", "surprise"] as (keyof EmotionProbs)[]).map((emo) => {
                 const prob = faceProbs[emo] || 0.0;
-                const isDom = liveFaceEmotion.toLowerCase() === emo;
+                const isDom = faceDetected && liveFaceEmotion.toLowerCase() === emo;
                 return (
                   <div key={emo} className="flex items-center gap-2">
                     <span className="w-16 uppercase text-space-400 text-[10px]">{emo}</span>
                     <div className="flex-1 h-2 bg-space-950 rounded-full overflow-hidden border border-space-800">
                       <div
-                        className="h-full rounded-full transition-all duration-150"
+                        className="h-full rounded-full transition-all duration-150 ease-in-out"
                         style={{
                           width: `${Math.round(prob * 100)}%`,
                           backgroundColor: emotionColors[emo] || "#16a34a",
@@ -549,6 +593,19 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
               Quantized Wav2Vec2 ONNX acoustic prosody &amp; ballistic hardware VU meter.
             </p>
 
+            {/* MIC OFFLINE / STANDBY Banner */}
+            {!effectiveMicActive && (
+              <div className="mt-3 px-3 py-2 rounded-lg bg-red-950/30 border border-red-500/40 text-red-200 text-xs font-mono flex items-center justify-between">
+                <span>🔇 MIC OFFLINE — Voice Emotion Gated to 0%</span>
+                <button
+                  onClick={handleToggleMic}
+                  className="px-2 py-0.5 rounded bg-red-600/40 hover:bg-red-600/60 text-white text-[11px] font-bold"
+                >
+                  Enable Mic
+                </button>
+              </div>
+            )}
+
             {/* L-14: Instant Voice Emotion Badge */}
             <div className="mt-3 p-3.5 rounded-lg bg-space-850 border border-space-800 flex items-center justify-between">
               <div>
@@ -556,19 +613,31 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                   Acoustic Speech Classifier
                 </span>
                 <span className="text-base font-bold text-space-100 uppercase tracking-wide">
-                  {telemetry?.voice?.is_speaking
-                    ? `🔊 ${telemetry.voice.emotion} (${Math.round((telemetry.voice.confidence || 0.8) * 100)}%)`
-                    : "🔇 STANDBY (GATE: 0%)"}
+                  {!effectiveMicActive
+                    ? "🔇 MIC OFFLINE — No Signal"
+                    : voiceHasPrediction && telemetry?.voice?.is_speaking
+                    ? telemetry.voice.uncertain
+                      ? `🎙️ UNCERTAIN (${Math.round((telemetry.voice.confidence ?? 0) * 100)}%)`
+                      : `🔊 ${telemetry.voice.emotion} (${Math.round((telemetry.voice.confidence ?? 0) * 100)}%)`
+                    : voiceHasPrediction
+                    ? `🔇 ${telemetry!.voice.emotion} (DECAYING)`
+                    : "🔇 STANDBY (MIC GATED: 0%)"}
                 </span>
               </div>
               <span
                 className={`font-mono text-xs px-2.5 py-1 rounded font-bold uppercase tracking-wider ${
-                  telemetry?.voice?.is_speaking
+                  !effectiveMicActive
+                    ? "bg-red-500/15 text-red-300 border border-red-500/30"
+                    : telemetry?.voice?.is_speaking
                     ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 animate-pulse motion-reduce:animate-none"
                     : "bg-space-800 text-space-400 border border-space-700"
                 }`}
               >
-                {telemetry?.voice?.is_speaking ? "ACTIVE" : "AWAITING SPEECH"}
+                {!effectiveMicActive
+                  ? "MIC OFF"
+                  : telemetry?.voice?.is_speaking
+                  ? "ACTIVE"
+                  : "AWAITING SPEECH"}
               </span>
             </div>
 
@@ -576,13 +645,15 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
             <div className="mt-3 space-y-1.5 font-mono text-[11px]">
               {(["angry", "disgust", "fear", "happy", "neutral", "sad", "surprise"] as (keyof EmotionProbs)[]).map((emo) => {
                 const prob = voiceProbs[emo] || 0.0;
-                const isDom = telemetry?.voice?.emotion?.toLowerCase() === emo;
+                const isDom =
+                  voiceHasPrediction &&
+                  telemetry?.voice?.emotion?.toLowerCase() === emo;
                 return (
                   <div key={emo} className="flex items-center gap-2">
                     <span className="w-16 uppercase text-space-400 text-[10px]">{emo}</span>
                     <div className="flex-1 h-2 bg-space-950 rounded-full overflow-hidden border border-space-800">
                       <div
-                        className="h-full rounded-full transition-all duration-150"
+                        className="h-full rounded-full transition-all duration-150 ease-in-out"
                         style={{
                           width: `${Math.round(prob * 100)}%`,
                           backgroundColor: emotionColors[emo] || "#16a34a",
@@ -606,7 +677,9 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                   Hardware Input Level
                 </span>
                 <span className="text-cyan-300">
-                  {voiceDb.toFixed(1)} dB ({vuPct}%)
+                  {!effectiveMicActive || voiceDb <= -89.0
+                    ? `-∞ dB (0%)`
+                    : `${voiceDb.toFixed(1)} dB (${vuPct}%)`}
                 </span>
               </div>
               <div className="h-2 bg-space-950 rounded-full overflow-hidden border border-space-700">
@@ -624,9 +697,19 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
             {/* L-17: Audio Status Strip */}
             <div className="mt-2.5 flex items-center justify-between text-[11px] font-mono text-space-400 px-1">
               <span>
-                {telemetry?.voice?.is_speaking ? "🔊 SPEECH ACTIVE" : "🔇 SILENT / AMBIENT"}
+                {!effectiveMicActive
+                  ? "🔇 MIC OFFLINE"
+                  : telemetry?.voice?.is_speaking
+                  ? "🔊 SPEECH ACTIVE"
+                  : "🔇 STANDBY (MIC GATED)"}
               </span>
-              <span>RMS: {telemetry?.voice?.rms?.toFixed(4) || "0.0032"} | PipeWire 16kHz</span>
+              <span>
+                RMS:{" "}
+                {effectiveMicActive && telemetry?.voice?.rms !== undefined
+                  ? telemetry.voice.rms.toFixed(4)
+                  : "0.0000"}{" "}
+                | PipeWire 16kHz
+              </span>
             </div>
           </div>
 
@@ -830,19 +913,19 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
             <div className="p-2 rounded bg-space-850 border border-space-800">
               <span className="text-[10px] text-space-400 block">HR STRAIN</span>
               <span className="text-xs font-bold text-red-400">
-                {Math.round((telemetry?.vitals?.hr_strain || 0.08) * 100)}%
+                {Math.round((telemetry?.vitals?.hr_strain ?? 0) * 100)}%
               </span>
             </div>
             <div className="p-2 rounded bg-space-850 border border-space-800">
               <span className="text-[10px] text-space-400 block">TEMP STRAIN</span>
               <span className="text-xs font-bold text-amber-400">
-                {Math.round((telemetry?.vitals?.temp_strain || 0.0) * 100)}%
+                {Math.round((telemetry?.vitals?.temp_strain ?? 0) * 100)}%
               </span>
             </div>
             <div className="p-2 rounded bg-space-850 border border-space-800">
               <span className="text-[10px] text-space-400 block">SpO₂ STRAIN</span>
               <span className="text-xs font-bold text-cyan-400">
-                {Math.round((telemetry?.vitals?.spo2_strain || 0.0) * 100)}%
+                {Math.round((telemetry?.vitals?.spo2_strain ?? 0) * 100)}%
               </span>
             </div>
           </div>
@@ -859,7 +942,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
               </h3>
               {/* L-35: Ocular Fatigue Status Badge */}
               <span className="px-2.5 py-0.5 rounded text-[11px] font-mono font-bold uppercase bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                👁️ {cameraActive ? pipelineMetrics.fatigue_label : telemetry?.eye?.fatigue_label || "Normal"}
+                👁️ {cameraActive ? (faceDetected ? pipelineMetrics.fatigue_label : "NO FACE") : telemetry?.eye?.fatigue_label || "STANDBY"}
               </span>
             </div>
             <p className="text-[11px] text-space-400 mt-1">
@@ -874,7 +957,11 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                   Eye Aspect Ratio (EAR)
                 </span>
                 <span className="text-xl font-bold text-cyan-300 mt-1 block">
-                  {(cameraActive ? pipelineMetrics.ear : telemetry?.eye?.ear || 0.285).toFixed(3)}
+                  {cameraActive && faceDetected
+                    ? pipelineMetrics.ear.toFixed(3)
+                    : telemetry?.eye?.eye_available && telemetry?.eye?.ear
+                    ? telemetry.eye.ear.toFixed(3)
+                    : "—"}
                 </span>
                 <span className="text-[10px] text-space-400 mt-0.5 block">Threshold: &lt; 0.20</span>
               </div>
@@ -885,7 +972,11 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                   Rolling Blink Rate
                 </span>
                 <span className="text-xl font-bold text-purple-300 mt-1 block">
-                  {cameraActive ? pipelineMetrics.blink_rate : telemetry?.eye?.blink_rate || 14.0} /min
+                  {cameraActive && faceDetected
+                    ? `${pipelineMetrics.blink_rate} /min`
+                    : telemetry?.eye?.eye_available
+                    ? `${telemetry.eye.blink_rate} /min`
+                    : "—"}
                 </span>
                 <span className="text-[10px] text-space-400 mt-0.5 block">Nominal: 12–20 /min</span>
               </div>
@@ -903,7 +994,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
           {/* L-36: Frames Processed Caption */}
           <div className="mt-4 pt-3 border-t border-space-800 flex justify-between items-center text-[11px] font-mono text-space-400">
             <span>Vision Engine: MediaPipe WASM</span>
-            <span>Frames processed: {cameraActive ? pipelineMetrics.frame_count : telemetry?.eye?.frame_count || 1240}</span>
+            <span>Frames processed: {cameraActive ? pipelineMetrics.frame_count : telemetry?.eye?.frame_count ?? 0}</span>
           </div>
         </div>
       </div>
@@ -925,9 +1016,16 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
           </div>
 
           {/* L-53: Telemetry Cadence Caption */}
-          <span className="text-[11px] font-mono text-space-400 px-2.5 py-1 rounded bg-space-850 border border-space-800">
-            ⚡ Real-time Telemetry: (10 Hz Active)
-          </span>
+          <div className="flex items-center gap-2">
+            {telemetry && !sensorsActiveInFusion && (
+              <span className="text-[10px] font-mono text-amber-300 px-2 py-1 rounded bg-amber-950/40 border border-amber-500/40">
+                VITALS ONLY (SENSORS STANDBY)
+              </span>
+            )}
+            <span className="text-[11px] font-mono text-space-400 px-2.5 py-1 rounded bg-space-850 border border-space-800">
+              ⚡ Real-time Telemetry: (10 Hz Active)
+            </span>
+          </div>
         </div>
 
         {/* Sensory Weights (L-39, L-40, L-41, L-42, L-43) */}
@@ -935,30 +1033,32 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
           <div className="p-3 rounded bg-space-850 border border-space-800">
             <span className="text-[10px] text-space-400 block">FACE WEIGHT</span>
             <span className="text-sm font-bold text-cyan-300">
-              {Math.round((telemetry?.fusion?.weights?.face || 0.36) * 100)}%
+              {Math.round((telemetry?.fusion?.weights?.face ?? 0) * 100)}%
             </span>
           </div>
           <div className="p-3 rounded bg-space-850 border border-space-800">
             <span className="text-[10px] text-space-400 block">VOICE WEIGHT</span>
             <span className="text-sm font-bold text-cyan-300">
-              {Math.round((telemetry?.fusion?.weights?.voice || 0.0) * 100)}%
+              {Math.round((telemetry?.fusion?.weights?.voice ?? 0) * 100)}%
             </span>
           </div>
           <div className="p-3 rounded bg-space-850 border border-space-800">
             <span className="text-[10px] text-space-400 block">VITALS WEIGHT</span>
             <span className="text-sm font-bold text-cyan-300">
-              {Math.round((telemetry?.fusion?.weights?.vitals || 0.25) * 100)}%
+              {Math.round((telemetry?.fusion?.weights?.vitals ?? 0) * 100)}%
             </span>
           </div>
           <div className="p-3 rounded bg-space-850 border border-space-800">
             <span className="text-[10px] text-space-400 block">EYE WEIGHT</span>
             <span className="text-sm font-bold text-cyan-300">
-              {Math.round((telemetry?.fusion?.weights?.eye || 0.15) * 100)}%
+              {Math.round((telemetry?.fusion?.weights?.eye ?? 0) * 100)}%
             </span>
           </div>
           <div className="col-span-2 sm:col-span-1 p-3 rounded bg-cyan-950/30 border border-cyan-800/50">
             <span className="text-[10px] text-cyan-300 block">🎯 STRESS INDEX</span>
-            <span className="text-sm font-bold text-cyan-400">{stressPct.toFixed(1)}%</span>
+            <span className="text-sm font-bold text-cyan-400">
+              {stressPct !== null ? `${stressPct.toFixed(1)}%` : "—"}
+            </span>
           </div>
         </div>
 
@@ -966,9 +1066,16 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 pt-2">
           {/* L-44: Fused Emotion 7-Class Bars */}
           <div className="lg:col-span-2 p-4 rounded-lg bg-space-850 border border-space-800 space-y-2">
-            <span className="text-xs font-semibold text-space-300 uppercase tracking-wide block">
-              Fused Emotion Distribution (7-Class Smooth)
-            </span>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-space-300 uppercase tracking-wide block">
+                Fused Emotion Distribution (7-Class Smooth)
+              </span>
+              {dominantEmotion === "STANDBY" && (
+                <span className="text-[10px] font-mono text-space-400 uppercase">
+                  STANDBY — NO ACTIVE BEHAVIORAL INPUT
+                </span>
+              )}
+            </div>
             <div className="space-y-1.5 font-mono text-[11px]">
               {(["angry", "disgust", "fear", "happy", "neutral", "sad", "surprise"] as (keyof EmotionProbs)[]).map((emo) => {
                 const prob = fusedProbs[emo] || 0.0;
@@ -978,7 +1085,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
                     <span className="w-16 uppercase text-space-400 text-[10px]">{emo}</span>
                     <div className="flex-1 h-2 bg-space-950 rounded-full overflow-hidden border border-space-800">
                       <div
-                        className="h-full rounded-full transition-all duration-150"
+                        className="h-full rounded-full transition-all duration-150 ease-in-out"
                         style={{
                           width: `${Math.round(prob * 100)}%`,
                           backgroundColor: emotionColors[emo] || "#16a34a",
@@ -1018,7 +1125,7 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
             {/* L-47: Percentage readout & L-48: Subtitle */}
             <div className="my-2">
               <span className="text-4xl font-extrabold font-mono text-space-100 tracking-tight">
-                {stressPct.toFixed(1)}%
+                {stressPct !== null ? `${stressPct.toFixed(1)}%` : "—"}
               </span>
               <span className="text-[10px] text-space-400 uppercase tracking-widest block mt-0.5">
                 Combined Stress Index
@@ -1029,9 +1136,18 @@ export const LiveTab: React.FC<LiveTabProps> = ({ telemetry, onNavigateTab }) =>
             <span
               className="text-xs font-mono font-bold px-3 py-1 rounded-full uppercase"
               style={{
-                backgroundColor: `${emotionColors[dominantEmotion.toLowerCase()] || "#16a34a"}25`,
-                color: emotionColors[dominantEmotion.toLowerCase()] || "#16a34a",
-                border: `1px solid ${emotionColors[dominantEmotion.toLowerCase()] || "#16a34a"}50`,
+                backgroundColor:
+                  dominantEmotion === "STANDBY"
+                    ? "rgba(100, 116, 139, 0.2)"
+                    : `${emotionColors[dominantEmotion.toLowerCase()] || "#16a34a"}25`,
+                color:
+                  dominantEmotion === "STANDBY"
+                    ? "#94a3b8"
+                    : emotionColors[dominantEmotion.toLowerCase()] || "#16a34a",
+                border:
+                  dominantEmotion === "STANDBY"
+                    ? "1px solid rgba(100, 116, 139, 0.4)"
+                    : `1px solid ${emotionColors[dominantEmotion.toLowerCase()] || "#16a34a"}50`,
               }}
             >
               Emotion: {dominantEmotion}

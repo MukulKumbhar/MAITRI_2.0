@@ -57,6 +57,10 @@ def _uniform_probs() -> Dict[str, float]:
     return {e: val for e in EMOTIONS}
 
 
+def _zero_probs() -> Dict[str, float]:
+    return {e: 0.0 for e in EMOTIONS}
+
+
 # ── Lazy Singletons ────────────────────────────────────────────────────────
 _onnx_lock = threading.Lock()
 _onnx_session = None
@@ -426,12 +430,13 @@ def process_unified_frame(bgr_frame: np.ndarray, eye_session) -> Tuple[FaceResul
 
     if bgr_frame is None or bgr_frame.size == 0:
         default_face = FaceResult(
-            emotion_probs=_uniform_probs(), dominant_emotion="neutral",
+            emotion_probs=_zero_probs(), dominant_emotion="NO_FACE",
             face_confidence=0.0, face_quality=0.0,
             annotated_img=bgr_frame, error="Empty frame",
+            method="no_face",
         )
         default_eye = EyeResult(
-            ear=0.30, blink_rate=0.0, fatigue_label="No frame",
+            ear=0.0, blink_rate=0.0, fatigue_label="NO FACE",
             fatigue_strain=0.0, eye_quality=0.0, new_blink=False, available=False,
         )
         return default_face, default_eye
@@ -632,8 +637,8 @@ def process_unified_frame(bgr_frame: np.ndarray, eye_session) -> Tuple[FaceResul
             eye_session.last_face_res  = None
     blur_score = compute_blur_metric(work_frame)
     no_face_res = FaceResult(
-        emotion_probs=_uniform_probs(),
-        dominant_emotion="neutral",
+        emotion_probs=_zero_probs(),
+        dominant_emotion="NO_FACE",
         face_confidence=0.0,
         face_quality=0.0,
         annotated_img=None,
@@ -646,10 +651,10 @@ def process_unified_frame(bgr_frame: np.ndarray, eye_session) -> Tuple[FaceResul
         method="no_face",
     )
     eye_res = EyeResult(
-        ear=0.30, blink_rate=0.0,
-        fatigue_label="Scanning...",
+        ear=0.0, blink_rate=0.0,
+        fatigue_label="NO FACE",
         fatigue_strain=0.0, eye_quality=0.0,
-        new_blink=False, available=True,
+        new_blink=False, available=False,
     )
     return no_face_res, eye_res
 
@@ -785,9 +790,10 @@ def analyze_frame(bgr_frame: np.ndarray) -> FaceResult:
     """
     if bgr_frame is None or bgr_frame.size == 0:
         return FaceResult(
-            emotion_probs=_uniform_probs(), dominant_emotion="neutral",
+            emotion_probs=_zero_probs(), dominant_emotion="NO_FACE",
             face_confidence=0.0, face_quality=0.0,
             annotated_img=bgr_frame, error="Empty frame",
+            method="no_face",
         )
 
     orig_h, orig_w = bgr_frame.shape[:2]
@@ -876,8 +882,8 @@ def analyze_frame(bgr_frame: np.ndarray) -> FaceResult:
     # No face detected
     blur_score = compute_blur_metric(work_frame)
     return FaceResult(
-        emotion_probs=_uniform_probs(),
-        dominant_emotion="neutral",
+        emotion_probs=_zero_probs(),
+        dominant_emotion="NO_FACE",
         face_confidence=0.0,
         face_quality=0.0,
         annotated_img=bgr_frame,

@@ -67,6 +67,7 @@ ID_TO_MAITRI = {
 }
 
 _DEFAULT_PROBS = {e: (1.0 if e == "neutral" else 0.0) for e in EMOTIONS}
+_ZERO_PROBS = {e: 0.0 for e in EMOTIONS}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Model sessions (lazy-initialized, thread-safe)
@@ -162,7 +163,7 @@ def _get_mlp_session():
 
 def calculate_audio_quality(
     signal: np.ndarray,
-    silence_threshold: float = 0.005,
+    silence_threshold: float = 0.015,
     gain: float = 1.0,
 ) -> Tuple[float, float, bool]:
     """
@@ -395,7 +396,7 @@ def _ensemble_predictions(
 def predict_voice_emotion(
     signal: np.ndarray,
     sampling_rate: int = 16000,
-    silence_threshold: float = 0.005,
+    silence_threshold: float = 0.015,
     gain: float = 1.0,
 ) -> Tuple[str, Dict[str, float], float, float, bool]:
     """
@@ -648,6 +649,7 @@ class VoiceDetector:
         self.hangover_sec       = hangover_sec
         self.browser_only       = bool(browser_only)
         self._last_speech_time  = 0.0
+        self._last_spoke_at     = 0.0
 
         self._lock              = threading.Lock()
         self._running           = False
@@ -660,8 +662,8 @@ class VoiceDetector:
         self._speech_ended_pending = False
 
         self.latest_result: Dict[str, Any] = {
-            "dominant_emotion": "neutral",
-            "emotion_probs":    dict(_DEFAULT_PROBS),
+            "dominant_emotion": "STANDBY",
+            "emotion_probs":    dict(_ZERO_PROBS),
             "confidence":       0.0,
             "audio_quality":    0.0,
             "is_speaking":      False,
@@ -698,8 +700,10 @@ class VoiceDetector:
             chunk_rms = float(np.sqrt(np.dot(centered, centered) / len(arr))) * s_gain
             if chunk_rms >= s_thresh:
                 now_t = time.time()
+                mono_t = time.monotonic()
                 with self._lock:
                     self._last_speech_time = now_t
+                    self._last_spoke_at = mono_t
                     self._speech_ended_pending = True
 
         if not self.voice_available or (self.live_state is not None and not self.live_state.voice_available):
@@ -708,6 +712,7 @@ class VoiceDetector:
                 v_lock = getattr(self.live_state, "voice_lock", self.live_state.lock)
                 with v_lock:
                     self.live_state.voice_available = True
+                    self.live_state.voice_active = True
 
         # Phase 2 ASR tap: route external chunk to Whisper buffer if active
         if _asr_tap_buf is not None and _asr_tap_buf.enabled:
@@ -780,10 +785,13 @@ class VoiceDetector:
                 with self._lock:
                     if is_instant_spk:
                         self._last_speech_time = now
+                        self._last_spoke_at = time.monotonic()
                         is_spk = True
                         self._speech_ended_pending = True
                     else:
                         is_spk = (now - self._last_speech_time) < hangover
+                        if is_spk:
+                            self._last_spoke_at = time.monotonic()
 
                     should_infer = False
                     if not self._infer_in_flight:
@@ -817,26 +825,34 @@ class VoiceDetector:
                                 self._infer_in_flight = False
                                 if self._running and spk_ok:
                                     # Exponential Moving Average (EMA) smoothing; fast attack on reflexes/shouting
-                                    prev_probs = self.latest_result.get("emotion_probs", _DEFAULT_PROBS)
-                                    alpha = 0.85 if fast_attack else 0.55
-                                    smoothed_probs = {}
-                                    for emo in EMOTIONS:
-                                        smoothed_probs[emo] = alpha * probs.get(emo, 0.0) + (1.0 - alpha) * prev_probs.get(emo, 0.0)
-                                    total = sum(smoothed_probs.values())
-                                    if total > 1e-6:
-                                        smoothed_probs = {k: v / total for k, v in smoothed_probs.items()}
-
-                                    # Hysteresis on dominant emotion to prevent rapid flickering between close classes
-                                    prev_dom = self.latest_result.get("dominant_emotion", "neutral")
-                                    candidate_dom = max(smoothed_probs, key=smoothed_probs.get)
-                                    if (candidate_dom == prev_dom or
-                                        smoothed_probs[candidate_dom] > smoothed_probs.get(prev_dom, 0.0) + 0.07 or
-                                        smoothed_probs[candidate_dom] > 0.50):
-                                        new_dom = candidate_dom
+                                    prev_probs = self.latest_result.get("emotion_probs", _ZERO_PROBS)
+                                    prev_dom = self.latest_result.get("dominant_emotion", "STANDBY")
+                                    if prev_dom == "STANDBY" or sum(prev_probs.values()) <= 1e-6:
+                                        smoothed_probs = dict(probs)
+                                        total = sum(smoothed_probs.values())
+                                        if total > 1e-6:
+                                            smoothed_probs = {k: v / total for k, v in smoothed_probs.items()}
+                                        new_dom = max(smoothed_probs, key=smoothed_probs.get)
                                     else:
-                                        new_dom = prev_dom
+                                        alpha = 0.85 if fast_attack else 0.55
+                                        smoothed_probs = {}
+                                        for emo in EMOTIONS:
+                                            smoothed_probs[emo] = alpha * probs.get(emo, 0.0) + (1.0 - alpha) * prev_probs.get(emo, 0.0)
+                                        total = sum(smoothed_probs.values())
+                                        if total > 1e-6:
+                                            smoothed_probs = {k: v / total for k, v in smoothed_probs.items()}
+
+                                        # Hysteresis on dominant emotion to prevent rapid flickering between close classes
+                                        candidate_dom = max(smoothed_probs, key=smoothed_probs.get)
+                                        if (candidate_dom == prev_dom or
+                                            smoothed_probs[candidate_dom] > smoothed_probs.get(prev_dom, 0.0) + 0.07 or
+                                            smoothed_probs[candidate_dom] > 0.50):
+                                            new_dom = candidate_dom
+                                        else:
+                                            new_dom = prev_dom
 
                                     new_conf = round(float(smoothed_probs[new_dom]), 3)
+                                    self._last_spoke_at = time.monotonic()
                                     self.latest_result["dominant_emotion"] = new_dom
                                     self.latest_result["emotion_probs"]    = smoothed_probs
                                     self.latest_result["confidence"]       = new_conf
@@ -847,11 +863,13 @@ class VoiceDetector:
                                 ls = self.live_state
                                 v_lock = getattr(ls, "voice_lock", ls.lock)
                                 with v_lock:
+                                    ls._last_spoke_at   = time.monotonic()
                                     ls.voice_emotion    = new_dom
                                     ls.voice_probs      = dict(smoothed_probs)
                                     ls.voice_confidence = new_conf
                                     ls.voice_quality    = qual
                                     ls.voice_available  = True
+                                    ls.voice_active     = True
                         except Exception as exc:
                             with self._lock:
                                 self._infer_in_flight = False
@@ -862,6 +880,24 @@ class VoiceDetector:
                         args=(signal_copy, self.target_rate, s_thresh, s_gain),
                         daemon=True,
                     ).start()
+
+                # Decay voice emotion to STANDBY/zeros after 3.0s of silence
+                if not is_spk:
+                    since_last = time.monotonic() - self._last_spoke_at if self._last_spoke_at > 0.0 else 0.0
+                    if self._last_spoke_at > 0.0 and since_last >= 3.0:
+                        with self._lock:
+                            self.latest_result["dominant_emotion"] = "STANDBY"
+                            self.latest_result["emotion_probs"]    = dict(_ZERO_PROBS)
+                            self.latest_result["confidence"]       = 0.0
+                            self.latest_result["audio_quality"]    = 0.0
+                        if self.live_state is not None:
+                            ls = self.live_state
+                            v_lock = getattr(ls, "voice_lock", ls.lock)
+                            with v_lock:
+                                ls.voice_emotion    = "STANDBY"
+                                ls.voice_probs      = dict(_ZERO_PROBS)
+                                ls.voice_confidence = 0.0
+                                ls.voice_quality    = 0.0
 
                 # Update live RMS and speaking state
                 with self._lock:

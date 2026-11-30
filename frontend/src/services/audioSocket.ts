@@ -131,6 +131,9 @@ export class AudioService {
 
       this.ws.onopen = () => {
         console.log("🎙️ Audio WS connected");
+        if (this.captureStatus.state !== "idle") {
+          this.sendControl({ type: "mic_status", active: this.isCapturing });
+        }
       };
 
       this.ws.onmessage = (event) => {
@@ -514,6 +517,7 @@ export class AudioService {
           needsUserGesture: false,
           error: err?.message || String(err) || "Microphone error",
         });
+        this.sendControl({ type: "mic_status", active: false });
         return false;
       } finally {
         this.startPromise = null;
@@ -538,6 +542,7 @@ export class AudioService {
       needsUserGesture: false,
       error: null,
     });
+    this.sendControl({ type: "mic_status", active: false });
   }
 
   public getIsCapturing(): boolean {

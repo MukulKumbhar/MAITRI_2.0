@@ -12,6 +12,7 @@ import {
   detectCalls,
   createCalls,
   setMediapipeMockMode,
+  setMediapipeFaceOptions,
 } from "./mocks/mediapipe";
 import { VisionPipeline } from "../src/services/visionPipeline";
 
@@ -265,7 +266,45 @@ async function runTests(): Promise<void> {
     p2.disconnect();
   }
 
-  console.log("PASS visionPipeline.test.ts (7/7 scenarios)");
+  // V8: Covered camera / no face emits NO_FACE, zeros metrics, and sends no_face over WS
+  {
+    browser.reset();
+    resetMediapipeMock();
+    const pipeline = new VisionPipeline();
+    await pipeline.startCamera();
+    const cropWs = MockWebSocket.instances.find((w) => w.url.includes("/ws/video-crop"))!;
+    cropWs.simulateOpen();
+
+    // Simulate face detected first, then covered camera
+    const canvas = new MockCanvasElement("canvas", browser.document);
+    const video = new MockVideoElement("video", browser.document);
+    video.readyState = 4;
+    video.videoWidth = 640;
+    video.videoHeight = 480;
+
+    setMediapipeFaceOptions({ detected: true });
+    pipeline.processVideoFrame(video as any, canvas as any, "happy", 0.9);
+    assert.equal(pipeline.metrics.face_detected, true);
+
+    setMediapipeFaceOptions({ detected: false });
+    pipeline.processVideoFrame(video as any, canvas as any);
+    assert.equal(pipeline.metrics.face_detected, false);
+    assert.equal(pipeline.metrics.emotion_tag, "NO_FACE");
+    assert.equal(pipeline.metrics.confidence, 0.0);
+    assert.equal(pipeline.metrics.ear, 0.0);
+    assert.equal(pipeline.metrics.fatigue_label, "NO FACE");
+
+    const noFaceMsgs = cropWs.sentMessages
+      .filter((m) => typeof m === "string")
+      .map((m) => JSON.parse(m))
+      .filter((m) => m.type === "no_face");
+    assert.ok(noFaceMsgs.length >= 1, "Covered camera must emit explicit no_face message over WS");
+
+    pipeline.stopCamera();
+    pipeline.disconnect();
+  }
+
+  console.log("PASS visionPipeline.test.ts (8/8 scenarios)");
 }
 
 runTests().catch((err) => {

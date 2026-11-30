@@ -142,6 +142,8 @@ def process_face_crop(
             quality = min(1.0, max(0.50, float(conf) * 1.30))
             return {
                 "emotion": str(dominant).lower(),
+                "face_detected": True,
+                "uncertain": float(conf) < 0.50,
                 "probs": probs_norm,
                 "confidence": round(float(conf), 4),
                 "quality": round(float(quality), 4),
@@ -157,6 +159,8 @@ def process_face_crop(
                 confidence = float(probs.get(dominant, 0.5))
                 return {
                     "emotion": str(dominant).lower(),
+                    "face_detected": True,
+                    "uncertain": confidence < 0.50,
                     "probs": {k: round(float(v) / (100.0 if max(probs.values(), default=1) > 1 else 1.0), 4) for k, v in probs.items()},
                     "confidence": round(confidence, 4),
                     "quality": round(min(1.0, confidence * 1.1), 4),
@@ -171,12 +175,13 @@ def process_face_crop(
 
 
 def _error_result(msg: str) -> Dict:
-    """Return a neutral-state result when inference fails."""
+    """Return a NO_FACE/standby result when inference fails (never fake neutral)."""
     return {
-        "emotion": "neutral",
+        "emotion": "NO_FACE",
+        "face_detected": False,
         "probs": {
             "angry": 0.0, "disgust": 0.0, "fear": 0.0,
-            "happy": 0.0, "neutral": 1.0, "sad": 0.0, "surprise": 0.0,
+            "happy": 0.0, "neutral": 0.0, "sad": 0.0, "surprise": 0.0,
         },
         "confidence": 0.0,
         "quality": 0.0,

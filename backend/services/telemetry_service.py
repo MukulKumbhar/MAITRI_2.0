@@ -28,11 +28,27 @@ _TARGET_HZ: float = 10.0
 _INTERVAL: float = 1.0 / _TARGET_HZ
 
 
+_ZERO_PROBS: Dict[str, float] = {
+    "angry": 0.0, "disgust": 0.0, "fear": 0.0,
+    "happy": 0.0, "neutral": 0.0, "sad": 0.0, "surprise": 0.0,
+}
+
+
 def _build_telemetry_payload(state) -> Dict[str, Any]:
     """
     Build a full telemetry JSON payload by running the fusion pipeline.
     This mirrors what app.py does on each Streamlit rerun, but in async FastAPI.
     """
+    # ── 0. Sensor staleness / voice silence decay ─────────────────────────
+    if hasattr(state.live, "decay_voice_if_silent"):
+        state.live.decay_voice_if_silent(decay_after_sec=3.0)
+    if (
+        getattr(state.live, "camera_connected", False)
+        and getattr(state.live, "face_active", False)
+        and getattr(state.live, "_last_face_at", 0.0) > 0.0
+        and (time.monotonic() - state.live._last_face_at) > 1.5
+    ):
+        state.live.clear_face(disconnected=False)
     # ── 1. Replay / Hardware Simulation step if enabled ──────────────────
     if hasattr(state, "sensor_adapter") and state.sensor_adapter.mode == "replay":
         sim = state.sensor_adapter.step_simulation(dt=_INTERVAL)
@@ -53,6 +69,15 @@ def _build_telemetry_payload(state) -> Dict[str, Any]:
     face_snap = state.live.snapshot_face()
     voice_snap = state.live.snapshot_voice()
 
+    mic_active = bool(
+        (voice_snap.get("mic_connected", False) and voice_snap.get("voice_active", False))
+        or voice_snap.get("is_speaking", False)
+    )
+    face_detected = bool(
+        face_snap.get("face_active", False) or face_snap.get("face_quality", 0.0) > 0.0
+    )
+    camera_active = bool(face_snap.get("camera_connected", False) or face_detected)
+
     # ── 3. Vitals & Cardio-Respiratory strain ─────────────────────────────
     vitals_result = compute_vitals_strain(
         heart_rate=state.heart_rate,
@@ -71,16 +96,18 @@ def _build_telemetry_payload(state) -> Dict[str, Any]:
     # ── 4. Multimodal fusion with Personal Baseline & Explainability ──────
     fusion_result = fuse(
         state=state.fusion,
-        face_probs=face_snap["emotion_probs"],
-        face_quality=face_snap["face_quality"],
+        face_probs=face_snap["emotion_probs"] if face_detected else None,
+        face_quality=face_snap["face_quality"] if face_detected else 0.0,
         vitals_strain=vitals_result.vitals_strain,
-        fatigue_strain=face_snap["fatigue_strain"],
-        eye_quality=float(face_snap["eye_available"]),
-        voice_probs=voice_snap["voice_probs"] if voice_snap["is_speaking"] else None,
-        voice_quality=voice_snap["voice_quality"],
-        is_speaking=voice_snap["is_speaking"],
+        fatigue_strain=face_snap["fatigue_strain"] if face_detected else 0.0,
+        eye_quality=float(face_snap["eye_available"]) if camera_active else 0.0,
+        voice_probs=voice_snap["voice_probs"] if (mic_active and voice_snap["is_speaking"]) else None,
+        voice_quality=voice_snap["voice_quality"] if mic_active else 0.0,
+        is_speaking=bool(mic_active and voice_snap["is_speaking"]),
         manual_override=state.manual_override,
         manual_face_ratio=state.manual_face_ratio,
+        face_active=face_detected,
+        mic_active=bool(mic_active and voice_snap["is_speaking"]),
     )
 
     # ── 5. Alert engine ───────────────────────────────────────────────────
@@ -181,36 +208,75 @@ def _build_telemetry_payload(state) -> Dict[str, Any]:
             logger.debug("Auto-log error: %s", exc)
 
     # ── 9. Assemble canonical payload ─────────────────────────────────────
-    voice_rms = voice_snap["voice_rms"]
-    voice_db = round(20 * math.log10(max(voice_rms, 1e-9)), 1) if voice_rms > 0 else -90.0
+    if not mic_active:
+        voice_payload = {
+            "emotion": "STANDBY",
+            "confidence": 0.0,
+            "is_speaking": False,
+            "rms": 0.0,
+            "db": -90.0,
+            "probs": dict(_ZERO_PROBS),
+            "mic_active": False,
+            "uncertain": False,
+        }
+    else:
+        voice_rms = voice_snap["voice_rms"]
+        voice_db = round(20 * math.log10(max(voice_rms, 1e-9)), 1) if voice_rms > 0 else -90.0
+        has_voice_pred = voice_snap["voice_emotion"] not in ("STANDBY", "", None) and sum(voice_snap["voice_probs"].values()) > 0
+        v_conf = round(voice_snap["voice_confidence"], 4) if has_voice_pred else 0.0
+        voice_payload = {
+            "emotion": voice_snap["voice_emotion"] if has_voice_pred else "STANDBY",
+            "confidence": v_conf,
+            "is_speaking": voice_snap["is_speaking"],
+            "rms": round(voice_rms, 6),
+            "db": voice_db,
+            "probs": {k: round(v, 4) for k, v in voice_snap["voice_probs"].items()} if has_voice_pred else dict(_ZERO_PROBS),
+            "mic_active": True,
+            "uncertain": bool(has_voice_pred and v_conf < 0.45),
+        }
+
+    if not face_detected:
+        face_payload = {
+            "emotion": "NO_FACE" if camera_active else "STANDBY",
+            "confidence": 0.0,
+            "quality": 0.0,
+            "is_blurry": face_snap["is_blurry"],
+            "blur_score": round(face_snap["blur_score"], 2),
+            "probs": dict(_ZERO_PROBS),
+            "face_detected": False,
+            "camera_active": camera_active,
+            "uncertain": False,
+            "low_quality": False,
+        }
+    else:
+        f_conf = round(face_snap["face_confidence"], 4)
+        f_qual = round(face_snap["face_quality"], 4)
+        face_payload = {
+            "emotion": face_snap["face_emotion"],
+            "confidence": f_conf,
+            "quality": f_qual,
+            "is_blurry": face_snap["is_blurry"],
+            "blur_score": round(face_snap["blur_score"], 2),
+            "probs": {k: round(v, 4) for k, v in face_snap["emotion_probs"].items()},
+            "face_detected": True,
+            "camera_active": True,
+            "uncertain": bool(f_conf < 0.50),
+            "low_quality": bool(f_qual < 0.30),
+        }
 
     return {
         "type": "telemetry_update",
         "timestamp": time.time(),
-        "face": {
-            "emotion": face_snap["face_emotion"],
-            "confidence": round(face_snap["face_confidence"], 4),
-            "quality": round(face_snap["face_quality"], 4),
-            "is_blurry": face_snap["is_blurry"],
-            "blur_score": round(face_snap["blur_score"], 2),
-            "probs": {k: round(v, 4) for k, v in face_snap["emotion_probs"].items()},
-        },
+        "face": face_payload,
         "eye": {
-            "ear": round(face_snap["ear"], 4),
-            "blink_rate": round(face_snap["blink_rate"], 2),
-            "fatigue_label": face_snap["fatigue_label"],
-            "fatigue_strain": round(face_snap["fatigue_strain"], 4),
+            "ear": round(face_snap["ear"], 4) if face_detected else 0.0,
+            "blink_rate": round(face_snap["blink_rate"], 2) if face_detected else 0.0,
+            "fatigue_label": face_snap["fatigue_label"] if face_detected else ("NO FACE" if camera_active else "STANDBY"),
+            "fatigue_strain": round(face_snap["fatigue_strain"], 4) if face_detected else 0.0,
             "frame_count": face_snap["frame_count"],
-            "eye_available": face_snap.get("eye_available", True),
+            "eye_available": bool(face_snap.get("eye_available", False) and face_detected),
         },
-        "voice": {
-            "emotion": voice_snap["voice_emotion"],
-            "confidence": round(voice_snap["voice_confidence"], 4),
-            "is_speaking": voice_snap["is_speaking"],
-            "rms": round(voice_snap["voice_rms"], 6),
-            "db": voice_db,
-            "probs": {k: round(v, 4) for k, v in voice_snap["voice_probs"].items()},
-        },
+        "voice": voice_payload,
         "vitals": {
             "heart_rate": state.heart_rate,
             "temperature": state.temperature,
@@ -238,6 +304,7 @@ def _build_telemetry_payload(state) -> Dict[str, Any]:
             },
             "fused_probs": {k: round(v, 4) for k, v in fusion_result.fused_probs.items()},
             "is_speaking": fusion_result.is_speaking,
+            "sensors_active": bool(face_detected or (mic_active and voice_snap["is_speaking"])),
             "manual_override": state.manual_override,
             "manual_face_ratio": state.manual_face_ratio,
             "explainable_breakdown": getattr(fusion_result, "explainable_breakdown", {}),

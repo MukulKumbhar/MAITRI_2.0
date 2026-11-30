@@ -38,7 +38,7 @@ export const SupportTab: React.FC<SupportTabProps> = ({ telemetry }) => {
     {
       id: "initial",
       role: "assistant",
-      text: "Namaste Commander Sharma. I am MAITRI, your autonomous mission well-being companion. All telemetry streams are nominal. How are you feeling today?",
+      text: "Hey buddy, I am MAITRI, your autonomous mission well-being companion. All telemetry streams are connected. How are you feeling today?",
       timestamp: new Date().toLocaleTimeString(),
     },
   ]);

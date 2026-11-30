@@ -34,8 +34,8 @@ export const BistModal: React.FC<BistModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen && !report) {
-      loadStatus();
+    if (isOpen && !report && !isRunning) {
+      void handleRunDiagnostic();
     }
   }, [isOpen]);
 
